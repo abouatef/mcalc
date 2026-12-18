@@ -19,6 +19,11 @@ double diff(const Value& a, const Value& b) {
 
 Value M(std::initializer_list<std::initializer_list<cplx>> rows) { return Value(rows); }
 
+std::ostream& os_unused() {
+    static std::ostringstream os;
+    return os;
+}
+
 std::string run(Interpreter& in, const std::string& line) {
     std::ostringstream os;
     in.run_line(line, os);
@@ -203,6 +208,15 @@ TEST(calc_commands) {
     CHECK(run(in, "pi").find("3.14159265358979") != std::string::npos);
     run(in, "format short");
     CHECK(run(in, "pi") == "ans = 3.1416\n");
+    // A command followed by more statements on the same line.
+    CHECK(run(in, "format long, pi").find("3.14159265358979") != std::string::npos);
+    CHECK(run(in, "format short; x = 2, timing off") == "x = 2\n");
+    CHECK(in.get("x") != nullptr && in.digits() == 5);
+    run(in, "clear = [1, 2]"); // a variable called clear, not the command
+    CHECK(in.get("clear") != nullptr && in.get("clear")->cols() == 2);
+    run(in, "clear clear");
+    CHECK(in.get("clear") == nullptr);
+    CHECK(!in.run_line("exit, 1", os_unused()));
     CHECK(run(in, "help").find("Operators") != std::string::npos);
     CHECK(run(in, "help det").find("determinant") != std::string::npos);
     std::ostringstream os;
