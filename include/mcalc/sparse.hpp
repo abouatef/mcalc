@@ -16,6 +16,7 @@
 #include "matrix.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <numeric>
 #include <span>
@@ -172,13 +173,32 @@ private:
     std::vector<T> v_;
 };
 
-/// Elimination order that keeps fill-in low: the minimum-degree heuristic on the pattern of
-/// A + A^T. Repeatedly eliminates the unknown connected to the fewest others; eliminating it
-/// connects all its neighbours to each other (that is the fill-in), so starting with the
-/// least-connected keeps the factors sparse. Result: order[k] is the k-th unknown to eliminate.
+/// Elimination order that keeps fill-in low, on the pattern of A + A^T. Result: order[k] is the
+/// k-th unknown to eliminate.
+///
+/// The idea is minimum degree: repeatedly eliminate the unknown connected to the fewest others.
+/// Eliminating it connects all its neighbours to each other (that is the fill-in), so starting
+/// with the least-connected keeps the factors sparse.
+///
+/// Done literally, the neighbour lists grow with the fill and the method gets slow on big
+/// circuits. This is the approximate minimum degree method (AMD, Amestoy, Davis and Duff), which
+/// gives orders of the same quality much faster:
+///  - Quotient graph: an eliminated unknown p becomes an "element", one list meaning "all of
+///    these are now connected to each other", instead of writing out every new connection.
+///  - Approximate degrees: an upper bound on each unknown's connection count that is cheap to
+///    update, instead of the exact count.
+///  - Supervariables: unknowns that have become indistinguishable (same connections) are merged
+///    and eliminated together.
+///  - Dense rows (connected to more than about 10 sqrt(n) others, like a supply rail) are set
+///    aside and ordered last: they would make every degree update expensive.
 template <Scalar T> std::vector<std::size_t> minimum_degree_order(const SparseMatrix<T>& A) {
     if (A.rows() != A.cols()) throw dimension_error("minimum_degree_order: matrix is not square");
+    constexpr std::size_t NONE = static_cast<std::size_t>(-1);
     const std::size_t n = A.cols();
+    std::vector<std::size_t> order;
+    order.reserve(n);
+
+    // Variable-to-variable connections (pattern of A + A^T, no diagonal), sorted, no duplicates.
     std::vector<std::vector<std::size_t>> adj(n);
     for (std::size_t j = 0; j < n; ++j)
         for (std::size_t p = A.colptr()[j]; p < A.colptr()[j + 1]; ++p) {
@@ -193,43 +213,158 @@ template <Scalar T> std::vector<std::size_t> minimum_degree_order(const SparseMa
         a.erase(std::unique(a.begin(), a.end()), a.end());
     }
 
-    // Min-heap of (degree, node); stale entries are skipped when popped.
-    using Entry = std::pair<std::size_t, std::size_t>;
-    std::vector<Entry> heap;
-    heap.reserve(2 * n);
-    for (std::size_t v = 0; v < n; ++v) heap.emplace_back(adj[v].size(), v);
-    auto cmp = std::greater<Entry>();
-    std::make_heap(heap.begin(), heap.end(), cmp);
+    // Status of each index: a variable (not eliminated yet), an element (eliminated, and its
+    // list L[e] still in use) or gone (absorbed element, merged variable, dense row).
+    enum : unsigned char { VAR, ELEMENT, GONE };
+    std::vector<unsigned char> st(n, VAR);
 
-    std::vector<char> done(n, 0);
-    std::vector<std::size_t> mark(n, 0), order;
-    order.reserve(n);
-    std::size_t stamp = 0;
-    while (!heap.empty()) {
-        std::pop_heap(heap.begin(), heap.end(), cmp);
-        const auto [deg, v] = heap.back();
-        heap.pop_back();
-        if (done[v] || deg != adj[v].size()) continue; // stale
-        done[v] = 1;
-        order.push_back(v);
-        const std::vector<std::size_t> nb = std::move(adj[v]);
-        adj[v] = {};
-        for (std::size_t u : nb) {
-            // adj[u] := (adj[u] U nb) \ {u, v}
-            ++stamp;
-            mark[u] = stamp;
-            mark[v] = stamp;
-            std::vector<std::size_t> merged;
-            merged.reserve(adj[u].size() + nb.size());
-            for (std::size_t w : adj[u])
-                if (mark[w] != stamp) mark[w] = stamp, merged.push_back(w);
-            for (std::size_t w : nb)
-                if (mark[w] != stamp) mark[w] = stamp, merged.push_back(w);
-            adj[u] = std::move(merged);
-            heap.emplace_back(adj[u].size(), u);
-            std::push_heap(heap.begin(), heap.end(), cmp);
+    const std::size_t dense_limit =
+        std::max<std::size_t>(16, static_cast<std::size_t>(10.0 * std::sqrt(static_cast<double>(n))));
+    std::vector<std::size_t> dense;
+    for (std::size_t v = 0; v < n; ++v)
+        if (adj[v].size() > dense_limit) dense.push_back(v), st[v] = GONE;
+    if (!dense.empty())
+        for (std::size_t v = 0; v < n; ++v) {
+            if (st[v] == GONE) std::vector<std::size_t>().swap(adj[v]);
+            else std::erase_if(adj[v], [&](std::size_t u) { return st[u] == GONE; });
         }
+    const std::size_t nvars = n - dense.size();
+
+    std::vector<std::vector<std::size_t>> E(n), L(n); // elements next to a variable; element lists
+    std::vector<std::size_t> nv(n, 1);                 // supervariable size (0 once merged)
+    std::vector<std::size_t> deg(n), esize(n, 0), hash(n, 0);
+    std::vector<std::size_t> chain_next(n, NONE), chain_last(n); // members of a supervariable
+    std::iota(chain_last.begin(), chain_last.end(), std::size_t{0});
+
+    // Variables in buckets by degree (doubly linked lists), so the minimum is found quickly.
+    std::vector<std::size_t> head(n + 1, NONE), next(n, NONE), prev(n, NONE);
+    std::size_t mindeg = 0;
+    auto insert = [&](std::size_t v) {
+        const std::size_t d = deg[v];
+        next[v] = head[d], prev[v] = NONE;
+        if (head[d] != NONE) prev[head[d]] = v;
+        head[d] = v;
+        mindeg = std::min(mindeg, d);
+    };
+    auto remove = [&](std::size_t v) {
+        if (prev[v] != NONE) next[prev[v]] = next[v];
+        else head[deg[v]] = next[v];
+        if (next[v] != NONE) prev[next[v]] = prev[v];
+    };
+    for (std::size_t v = 0; v < n; ++v)
+        if (st[v] == VAR) deg[v] = adj[v].size(), insert(v);
+
+    std::vector<std::size_t> mark(n, 0), wmark(n, 0), w(n, 0), Lp;
+    std::vector<std::pair<std::size_t, std::size_t>> by_hash;
+    std::size_t stamp = 0, wstamp = 0, eliminated = 0;
+
+    while (eliminated < nvars) {
+        while (head[mindeg] == NONE) ++mindeg;
+        const std::size_t p = head[mindeg];
+        remove(p);
+        for (std::size_t v = p; v != NONE; v = chain_next[v]) order.push_back(v);
+        eliminated += nv[p];
+
+        // The new element: everything p was connected to, directly or through elements.
+        // Those elements are absorbed into it.
+        ++stamp;
+        mark[p] = stamp;
+        Lp.clear();
+        std::size_t lp_weight = 0;
+        auto take = [&](std::size_t v) {
+            if (st[v] == VAR && mark[v] != stamp) mark[v] = stamp, Lp.push_back(v), lp_weight += nv[v];
+        };
+        for (std::size_t e : E[p])
+            if (st[e] == ELEMENT) {
+                for (std::size_t v : L[e]) take(v);
+                st[e] = GONE;
+                std::vector<std::size_t>().swap(L[e]);
+            }
+        for (std::size_t v : adj[p]) take(v);
+        std::vector<std::size_t>().swap(adj[p]);
+        std::vector<std::size_t>().swap(E[p]);
+        st[p] = ELEMENT;
+        esize[p] = lp_weight;
+        for (std::size_t v : Lp) remove(v);
+
+        // w[e] = weight of element e outside Lp, for every element next to Lp.
+        ++wstamp;
+        for (std::size_t i : Lp)
+            for (std::size_t e : E[i])
+                if (st[e] == ELEMENT) {
+                    if (wmark[e] != wstamp) wmark[e] = wstamp, w[e] = esize[e];
+                    w[e] -= nv[i];
+                }
+
+        // New approximate degree of each i in Lp, pruning its lists on the way:
+        // |A_i| + |Lp \ i| + sum over its other elements e of |L_e \ Lp|.
+        for (std::size_t i : Lp) {
+            std::size_t d = 0, h = 0, k = 0;
+            auto& Ei = E[i];
+            for (std::size_t e : Ei) {
+                if (st[e] != ELEMENT) continue;
+                if (w[e] == 0) { // L_e inside Lp: e adds nothing new, absorb it
+                    st[e] = GONE;
+                    std::vector<std::size_t>().swap(L[e]);
+                    continue;
+                }
+                Ei[k++] = e, d += w[e], h += e;
+            }
+            Ei.resize(k);
+            Ei.push_back(p), h += p;
+            auto& Ai = adj[i];
+            k = 0;
+            for (std::size_t v : Ai) // connections now covered by element p are dropped
+                if (st[v] == VAR && mark[v] != stamp) Ai[k++] = v, d += nv[v], h += v;
+            Ai.resize(k);
+            d += lp_weight - nv[i];
+            d = std::min(d, deg[i] + lp_weight - nv[i]);
+            d = std::min(d, nvars - eliminated - nv[i]);
+            deg[i] = d;
+            hash[i] = h;
+        }
+
+        // Supervariables: variables in Lp with the same elements and the same neighbours are
+        // indistinguishable from now on; merge them (candidates found by hash first).
+        by_hash.clear();
+        for (std::size_t i : Lp) by_hash.emplace_back(hash[i], i);
+        std::sort(by_hash.begin(), by_hash.end());
+        for (std::size_t a = 0; a < by_hash.size();) {
+            std::size_t b = a + 1;
+            while (b < by_hash.size() && by_hash[b].first == by_hash[a].first) ++b;
+            for (std::size_t x = a; x + 1 < b; ++x) {
+                const std::size_t i = by_hash[x].second;
+                if (st[i] != VAR) continue;
+                ++stamp;
+                for (std::size_t e : E[i]) mark[e] = stamp;
+                for (std::size_t v : adj[i]) mark[v] = stamp;
+                for (std::size_t y = x + 1; y < b; ++y) {
+                    const std::size_t j = by_hash[y].second;
+                    if (st[j] != VAR || E[j].size() != E[i].size() || adj[j].size() != adj[i].size()) continue;
+                    bool same = true;
+                    for (std::size_t e : E[j]) same = same && mark[e] == stamp;
+                    for (std::size_t v : adj[j]) same = same && mark[v] == stamp;
+                    if (!same) continue;
+                    deg[i] -= std::min(deg[i], nv[j]);
+                    nv[i] += nv[j];
+                    nv[j] = 0;
+                    st[j] = GONE;
+                    chain_next[chain_last[i]] = j;
+                    chain_last[i] = chain_last[j];
+                    std::vector<std::size_t>().swap(E[j]);
+                    std::vector<std::size_t>().swap(adj[j]);
+                }
+            }
+            a = b;
+        }
+
+        auto& Le = L[p];
+        for (std::size_t i : Lp)
+            if (st[i] == VAR) Le.push_back(i), insert(i);
+        if (Le.empty()) st[p] = GONE;
     }
+
+    order.insert(order.end(), dense.begin(), dense.end());
     return order;
 }
 
