@@ -4,6 +4,7 @@ project(mcalc VERSION 0.1.0 DESCRIPTION "Dense matrix, linear algebra and FFT co
 option(MCALC_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
 option(MCALC_BUILD_BENCH "Build the benchmark" ${PROJECT_IS_TOP_LEVEL})
 option(MCALC_NATIVE "Optimise for this machine's CPU (-march=native); binaries may not run elsewhere" OFF)
+option(MCALC_BUILD_APPS "Build the matcalc and curvefit programs" ${PROJECT_IS_TOP_LEVEL})
 option(MCALC_SANITIZE "Build tests with AddressSanitizer + UBSan (GCC/Clang)" OFF)
 
 if(PROJECT_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -45,6 +46,10 @@ endif()
 if(MCALC_BUILD_BENCH)
   add_executable(mcalc_bench bench/bench.cpp)
   target_link_libraries(mcalc_bench PRIVATE mcalc::mcalc mcalc_dev_options)
+endif()
+
+if(MCALC_BUILD_APPS)
+  add_subdirectory(apps)
 endif()
 
 # Install: headers + a CMake package, so other projects can use find_package(mcalc).
