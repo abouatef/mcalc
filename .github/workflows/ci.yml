@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Linux GCC",             os: ubuntu-latest,  cxx: g++,     type: Release, flags: "" }
+          - { name: "Linux GCC sanitizers",  os: ubuntu-latest,  cxx: g++,     type: Debug,   flags: "-DMCALC_SANITIZE=ON" }
+          - { name: "Linux Clang",           os: ubuntu-latest,  cxx: clang++, type: Release, flags: "" }
+          - { name: "Linux Clang AVX2",      os: ubuntu-latest,  cxx: clang++, type: Release, flags: "-DMCALC_NATIVE=ON" }
+          - { name: "macOS ARM64",           os: macos-latest,   cxx: clang++, type: Release, flags: "" }
+          - { name: "Windows MSVC",          os: windows-latest, cxx: "",      type: Release, flags: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.cxx }}" ]; then export CXX=${{ matrix.cxx }}; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }} ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build --config ${{ matrix.type }} --parallel
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.type }} --output-on-failure
