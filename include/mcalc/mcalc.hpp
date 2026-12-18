@@ -8,3 +8,4 @@
 #include "matrix.hpp"
 #include "qr.hpp"
 #include "scalar.hpp"
+#include "sparse.hpp"

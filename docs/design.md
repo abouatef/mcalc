@@ -40,6 +40,24 @@ rather than by recurrence, so errors do not accumulate. Power-of-two sizes: iter
 stage's twiddles stored contiguously. Other sizes: Bluestein (chirp-z) through a power-of-two FFT, so every
 length is O(n log n). Real input of even length runs as a complex FFT of half the length.
 
+**Sparse LU** (`SparseLU<T>`, `sparse.hpp`). Compressed-column storage. Steps, kept separate so a simulator
+pays for each only when needed:
+1. *Ordering*, once per circuit (cached while the pattern stays the same): minimum degree on the pattern of
+   A + Aᵀ, which keeps the factors sparse.
+2. *Factor*: left-looking Gilbert–Peierls (as in KLU and CSparse). Each column is a sparse triangular solve;
+   a depth-first search first finds which entries can become non-zero and an order to compute them in.
+   Threshold pivoting: the diagonal is kept if it is at least 0.001 times the largest candidate (KLU's
+   default), otherwise the largest entry is taken.
+3. *Refactor*: same pattern, new values; reuses the order, the pivots and the structure of L and U, so it is
+   only arithmetic (about 2x faster than factor). Returns false if a reused pivot became unsafe; the caller
+   then runs factor again.
+Only an exactly zero pivot counts as singular: circuit matrices legitimately mix values 15 orders of
+magnitude apart (1 S next to a 1e-12 S gmin), so a relative "too small" test would reject good circuits.
+`pivot_ratio()` gives min/max |pivot| as a cheap warning sign instead.
+
+Measured on resistor grids (n nodes): 10k nodes factor in 25 ms, 100k in 1.7 s. Grids are a hard case
+for sparse solvers (fill grows like n log n); real circuits are usually sparser.
+
 **Errors.** Exceptions (`dimension_error`, `singular_error`, `parse_error`). No NaN sentinels and no printing
 from the library.
 
@@ -47,12 +65,12 @@ from the library.
 
 For a circuit simulator, roughly in order of importance:
 
-1. **Sparse LU.** MNA matrices are large and very sparse (a few entries per row), so dense LU is O(n^3) work
-   where O(n) to O(n^1.5) is possible. Plan: a compressed-column `SparseMatrix<T>`, a fill-reducing ordering
-   (AMD), and a KLU-style factorisation that separates the **symbolic** step (done once per circuit) from the
-   **numeric** step, plus a fast **refactor** that reuses the pivot order for every Newton iteration and
-   time step. The dense `LU` stays for small blocks and for checking the sparse one in tests.
-2. **Matrix stamping helpers** for MNA (add a conductance, a source, a branch) on top of the sparse matrix.
+1. **Faster ordering.** The minimum-degree code updates the full neighbour lists, which costs too much on big
+   circuits (2.8 s for 100k nodes, more than the factorisation). AMD (approximate minimum degree, with a
+   quotient graph) gives similar orders in a fraction of the time. Also BTF (block triangular form), which
+   KLU uses to split a circuit matrix into independent blocks.
+2. **Stamping helpers** for MNA (conductance, current source, voltage source with its branch) on top of
+   `SparseBuilder`.
 3. **FFT speed**: radix-4 / split-radix stages, and mixed-radix (2, 3, 5) for sizes like 1000 rather than
    Bluestein, which is about 3x slower than a power-of-two size. Large sizes (over about 64k points) are
    limited by memory bandwidth; a Stockham or cache-blocked (six-step) layout would help.
