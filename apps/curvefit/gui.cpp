@@ -14,6 +14,7 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +28,10 @@ namespace {
 using curvefit::Point;
 
 enum Mode { THROUGH_ALL, BEST_FIT, LINE, TYPED };
+
+// Highest degree the box accepts. Past about 20 the curve swings wildly between points and the
+// fit starts to lose accuracy, but the number of points is what really limits it.
+constexpr int max_degree = 30;
 
 struct App {
     std::vector<Point> pts{{-6, -3}, {-3, 2.5}, {0, 1}, {3, 3.5}, {6, -1}}; // example to start from
@@ -99,9 +104,10 @@ void controls(App& app, const std::vector<double>& coeffs, const curvefit::Fit* 
     if (app.mode == BEST_FIT) {
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1);
-        const int max_deg = std::max(0, std::min<int>(15, static_cast<int>(app.pts.size()) - 1));
-        app.degree = std::min(app.degree, max_deg);
-        ImGui::SliderInt("##degree", &app.degree, 0, max_deg);
+        // A typed number with -/+ buttons. Not capped at points - 1: if there are too few points,
+        // the fit says so in plain words, and the chosen degree is kept when points are deleted.
+        ImGui::InputInt("##degree", &app.degree);
+        app.degree = std::clamp(app.degree, 0, max_degree);
     }
     ImGui::RadioButton("Best straight line", &app.mode, LINE);
     ImGui::RadioButton("Plot a polynomial I type", &app.mode, TYPED);

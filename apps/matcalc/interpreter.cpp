@@ -1101,13 +1101,24 @@ bool Interpreter::run_line(const std::string& line, std::ostream& out) {
         out << "error: " << msg << "\n";
     };
     try {
-        if (run_command(line, out, keep_going)) return keep_going;
+        // A command alone on its line ("help .^" need not be valid input for the tokenizer).
+        if (line.find_first_of(",;") == std::string::npos && run_command(line, out, keep_going)) return keep_going;
         const auto toks = tokenize(line);
         Parser p(*this, toks, &out);
         while (!p.at_end()) {
             if (p.op(";") || p.op(",")) { // empty statement
                 p.seek(p.index() + 1);
                 continue;
+            }
+            // A command can also be one statement among others, as in MATLAB:
+            // "format long, pi" or "x = 2; timing on". Commands never contain ',' or ';'.
+            if (p.peek().kind == Tok::Ident) {
+                const std::size_t start = p.peek().pos, cut = line.find_first_of(",;", start);
+                if (run_command(line.substr(start, cut == std::string::npos ? cut : cut - start), out, keep_going)) {
+                    if (!keep_going) return false;
+                    while (!p.at_end() && p.peek().pos < cut) p.seek(p.index() + 1);
+                    continue; // the separator, if any, is skipped as an empty statement
+                }
             }
             std::string name = "ans";
             if (p.peek().kind == Tok::Ident && p.op("=", 1)) {
