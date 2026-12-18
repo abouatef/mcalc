@@ -67,3 +67,28 @@ TEST(curvefit_cleans_rounding_noise) {
     CHECK(c[0] != 0 && c[2] != 0 && c[4] != 0);
     CHECK(clean_coefficients({1, 1e-3}, 1)[1] == 1e-3); // a small but real term stays
 }
+
+TEST(curvefit_says_when_a_degree_adds_nothing) {
+    // x symmetric around 0 and a lopsided part that is a straight line: the best cubic has no
+    // x^3 term, which looked like "degree 3 gives the same parabola as degree 2".
+    const std::vector<Point> sym{{-6, -3}, {-3, 2.5}, {0, 1}, {3, 3.5}, {6, -1}};
+    auto f3 = fit(sym, 3);
+    CHECK(bool(f3));
+    auto c3 = clean_coefficients(f3.coeffs, f3.xmax);
+    CHECK(c3[3] == 0 && c3[2] != 0);
+    CHECK(lower_degree_note(c3, 3) ==
+          "For these points the best degree-3 curve has no x^3 term, so it is the same as degree 2.");
+    CHECK(lower_degree_note(c3, 2).empty());
+    CHECK(real_roots(c3).size() == 2); // the raw coefficients' 1e-17 x^3 would add a root near 1e16
+    CHECK(lower_degree_note({1, 2, 0, 0}, 3) ==
+          "For these points the best degree-3 curve has no terms above x^1, so it is the same as degree 1.");
+    CHECK(lower_degree_note({5, 0}, 1).find("degree 0 (a flat line)") != std::string::npos);
+
+    // The window's starting example: every degree 0..5 uses its top term.
+    const std::vector<Point> ex{{-6, -4}, {-4, 2}, {-1.5, 3}, {1, 0.5}, {3.5, 2.5}, {6, 1}};
+    for (int d = 0; d <= 5; ++d) {
+        auto f = fit(ex, d);
+        CHECK(bool(f));
+        CHECK(lower_degree_note(clean_coefficients(f.coeffs, f.xmax), f.degree).empty());
+    }
+}
