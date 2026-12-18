@@ -240,6 +240,7 @@ footer{font-size:13.5px;color:var(--soft)}
    <div>
     <p>In a circuit each node connects to only a few others, so each row of its equations has only a few non-zero numbers. A 10,000-node circuit has 100 million positions, of which about 50,000 are non-zero. The sparse solver stores and works on only those.</p>
     <p>There is a catch. Eliminating an unknown connects all its neighbours to each other: new non-zeros appear (called <b>fill-in</b>). How much depends on the <b>order</b> of elimination. The new code first picks an order: always eliminate next the node with the fewest connections (the "minimum degree" rule). Try both orders on these two circuits:</p>
+    <p>Counting connections exactly gets slow on big circuits, because the lists grow as nodes are eliminated. So the code keeps each eliminated node as one group meaning "all of these are now connected", estimates the counts instead of recounting, and handles nodes that have become identical as one. That made choosing the order for a 100,000-node circuit 38 times faster (2.8 s down to 73 ms).</p>
     <div class="ctl">
      <div class="seg" role="radiogroup" aria-label="Circuit">
       <input type="radio" name="ckt" id="cGrid" value="grid" checked><label for="cGrid">Resistor grid</label>
@@ -274,7 +275,7 @@ footer{font-size:13.5px;color:var(--soft)}
    <div>
     <h3>Against the dense solver, same circuit</h3>
     <div class="cmp" id="dense"></div>
-    <p class="note" style="margin-top:10px">At 10,000 nodes the dense solver would need about a minute (estimated from the cube law); the sparse one takes about 0.1 s including choosing the order.</p>
+    <p class="note" style="margin-top:10px">At 10,000 nodes the dense solver would need about a minute (estimated from the cube law); the sparse one takes about 0.02 s including choosing the order.</p>
    </div>
   </div>
  </div>
@@ -304,7 +305,7 @@ pairs($('hero'), [
   ['Multiply two 100×100 matrices', 2.6, 0.14, '19× faster'],
 ]);
 pairs($('native'), [['Multiply two 1000×1000 matrices', 141, 57, '2.5× faster']], 'Default build', 'Native build');
-pairs($('dense'), [['900-node grid', 37.8, 2.29, '17× faster'], ['2,500-node grid', 811, 10, '81× faster']], 'Dense solver', 'Sparse solver');
+pairs($('dense'), [['900-node grid', 38.1, 0.89, '43× faster'], ['2,500-node grid', 814, 3.2, '255× faster']], 'Dense solver', 'Sparse solver');
 
 // 1. Cramer vs LU operation counts
 function eq() {
@@ -492,9 +493,9 @@ drawSparse();
 
 // Newton loop timeline (10k-node grid, measured)
 {
-  const steps = [[58, 25.5], ...Array(9).fill([0, 11.7])], mx = 58 + 25.5 + 0.75;
+  const steps = [[3.6, 19], ...Array(9).fill([0, 8.1])], mx = 3.6 + 19 + 0.63;
   $('newton').innerHTML = steps.map(([o, f], i) => `<div class="lane" style="grid-template-columns:4.5em minmax(0,1fr);margin:4px 0"><span>Step ${i + 1}</span>
-    <div class="bar"><i style="width:${o / mx * 80}%;background:var(--soft)"></i><i style="width:${f / mx * 80}%;background:${i ? 'var(--teal)' : 'var(--claret)'};margin-left:-8px"></i><b>${ms(o + f + 0.75)}</b></div></div>`).join('');
+    <div class="bar"><i style="width:${o / mx * 80}%;background:var(--soft)"></i><i style="width:${f / mx * 80}%;background:${i ? 'var(--teal)' : 'var(--claret)'};margin-left:-8px"></i><b>${ms(o + f + 0.63)}</b></div></div>`).join('');
 }
 }
 </script>

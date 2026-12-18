@@ -53,7 +53,7 @@ One core of a Ryzen 5000U laptop, `-march=native`, g++ 14:
 | Complex matrix multiply | 512 x 512 | 35 ms | 31 GFLOP/s |
 | Real LU factorisation | 1000 x 1000 | 25 ms | 27 GFLOP/s |
 | Real LU, one solve with the factors | 1000 | 0.8 ms | |
-| Sparse LU, resistor-grid circuit (portable build) | 10,000 nodes | 25 ms (re-factor 12 ms, solve 0.8 ms) | |
+| Sparse LU, resistor-grid circuit (portable build) | 10,000 nodes | 19 ms, + 4 ms to choose the order (re-factor 8 ms, solve 0.6 ms) | |
 | Complex FFT, power of two | 65536 | 0.9 ms | |
 | Complex FFT, prime length (Bluestein) | 10007 | 0.7 ms | |
 

@@ -42,8 +42,13 @@ length is O(n log n). Real input of even length runs as a complex FFT of half th
 
 **Sparse LU** (`SparseLU<T>`, `sparse.hpp`). Compressed-column storage. Steps, kept separate so a simulator
 pays for each only when needed:
-1. *Ordering*, once per circuit (cached while the pattern stays the same): minimum degree on the pattern of
-   A + Aᵀ, which keeps the factors sparse.
+1. *Ordering*, once per circuit (cached while the pattern stays the same): approximate minimum degree (AMD,
+   Amestoy–Davis–Duff) on the pattern of A + Aᵀ, which keeps the factors sparse. Eliminated unknowns are
+   kept as "elements" (a quotient graph) instead of writing out every fill connection; degrees are cheap
+   upper bounds; indistinguishable unknowns are merged; rows with more than about 10√n entries (a supply
+   rail) are ordered last. Tests compare its fill with a plain exact minimum degree: on grids AMD is
+   slightly better (7,304 vs 7,711 fill entries at 900 nodes), and at 100k nodes it takes 73 ms where the
+   first, exact version took 2.8 s.
 2. *Factor*: left-looking Gilbert–Peierls (as in KLU and CSparse). Each column is a sparse triangular solve;
    a depth-first search first finds which entries can become non-zero and an order to compute them in.
    Threshold pivoting: the diagonal is kept if it is at least 0.001 times the largest candidate (KLU's
@@ -55,7 +60,7 @@ Only an exactly zero pivot counts as singular: circuit matrices legitimately mix
 magnitude apart (1 S next to a 1e-12 S gmin), so a relative "too small" test would reject good circuits.
 `pivot_ratio()` gives min/max |pivot| as a cheap warning sign instead.
 
-Measured on resistor grids (n nodes): 10k nodes factor in 25 ms, 100k in 1.7 s. Grids are a hard case
+Measured on resistor grids (n nodes): 10k nodes order + factor in 23 ms, 100k in 0.9 s. Grids are a hard case
 for sparse solvers (fill grows like n log n); real circuits are usually sparser.
 
 **Errors.** Exceptions (`dimension_error`, `singular_error`, `parse_error`). No NaN sentinels and no printing
@@ -65,10 +70,8 @@ from the library.
 
 For a circuit simulator, roughly in order of importance:
 
-1. **Faster ordering.** The minimum-degree code updates the full neighbour lists, which costs too much on big
-   circuits (2.8 s for 100k nodes, more than the factorisation). AMD (approximate minimum degree, with a
-   quotient graph) gives similar orders in a fraction of the time. Also BTF (block triangular form), which
-   KLU uses to split a circuit matrix into independent blocks.
+1. **BTF** (block triangular form), which KLU uses to split a circuit matrix into independent blocks that
+   are factored separately. Helps circuits with one-way coupling (controlled sources, digital blocks).
 2. **Stamping helpers** for MNA (conductance, current source, voltage source with its branch) on top of
    `SparseBuilder`.
 3. **FFT speed**: radix-4 / split-radix stages, and mixed-radix (2, 3, 5) for sizes like 1000 rather than

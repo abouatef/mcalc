@@ -4,6 +4,9 @@
 #include <mcalc/lu.hpp>
 #include <mcalc/sparse.hpp>
 
+#include <numeric>
+#include <set>
+
 using mc::cplx;
 using mc::Matrix;
 using mc::SparseBuilder;
@@ -192,6 +195,127 @@ TEST(sparse_ordering_reduces_fill) {
     natural.factor(G);
     smart.factor(G);
     CHECK(smart.nnz_L() + smart.nnz_U() < natural.nnz_L() + natural.nnz_U());
+}
+
+// --- Ordering quality --------------------------------------------------------------------
+// Reference: exact minimum degree written the direct way (explicit neighbour lists). Slow on
+// big circuits, which is why the library uses AMD, but simple enough to trust.
+template <class T> std::vector<std::size_t> exact_minimum_degree(const SparseMatrix<T>& A) {
+    const std::size_t n = A.cols();
+    std::vector<std::set<std::size_t>> adj(n);
+    for (std::size_t j = 0; j < n; ++j)
+        for (std::size_t p = A.colptr()[j]; p < A.colptr()[j + 1]; ++p)
+            if (A.rowind()[p] != j) adj[A.rowind()[p]].insert(j), adj[j].insert(A.rowind()[p]);
+    std::vector<char> done(n, 0);
+    std::vector<std::size_t> order;
+    for (std::size_t k = 0; k < n; ++k) {
+        std::size_t v = n;
+        for (std::size_t u = 0; u < n; ++u)
+            if (!done[u] && (v == n || adj[u].size() < adj[v].size())) v = u;
+        done[v] = 1;
+        order.push_back(v);
+        for (std::size_t a : adj[v]) {
+            adj[a].erase(v);
+            for (std::size_t b : adj[v])
+                if (b != a) adj[a].insert(b);
+        }
+        adj[v].clear();
+    }
+    return order;
+}
+
+// Number of fill-in connections created by eliminating in the given order (symmetric pattern).
+template <class T> std::size_t fill_of(const SparseMatrix<T>& A, const std::vector<std::size_t>& order) {
+    const std::size_t n = A.cols();
+    std::vector<std::set<std::size_t>> adj(n);
+    for (std::size_t j = 0; j < n; ++j)
+        for (std::size_t p = A.colptr()[j]; p < A.colptr()[j + 1]; ++p)
+            if (A.rowind()[p] != j) adj[A.rowind()[p]].insert(j), adj[j].insert(A.rowind()[p]);
+    std::size_t fill = 0;
+    for (std::size_t v : order) {
+        for (std::size_t a : adj[v]) {
+            adj[a].erase(v);
+            for (std::size_t b : adj[v])
+                if (b != a && adj[a].insert(b).second) ++fill;
+        }
+        adj[v].clear();
+    }
+    return fill / 2;
+}
+
+bool is_permutation_of_n(const std::vector<std::size_t>& order, std::size_t n) {
+    std::vector<char> seen(n, 0);
+    for (std::size_t v : order) {
+        if (v >= n || seen[v]) return false;
+        seen[v] = 1;
+    }
+    return order.size() == n;
+}
+
+SparseMatrix<double> pattern_matrix(std::size_t n, const std::vector<std::pair<std::size_t, std::size_t>>& edges) {
+    SparseBuilder<double> b(n, n);
+    for (std::size_t i = 0; i < n; ++i) b.add(i, i, 1);
+    for (auto [i, j] : edges) b.add(i, j, 1), b.add(j, i, 1);
+    return b.build();
+}
+
+// Small groups of fully connected nodes, the groups joined in a ring: every node of a group
+// has the same connections, which exercises the merging of indistinguishable nodes.
+SparseMatrix<double> clique_ring(std::size_t groups, std::size_t size) {
+    std::vector<std::pair<std::size_t, std::size_t>> e;
+    for (std::size_t g = 0; g < groups; ++g) {
+        const std::size_t base = g * size, nextb = ((g + 1) % groups) * size;
+        for (std::size_t a = 0; a < size; ++a) {
+            for (std::size_t b = a + 1; b < size; ++b) e.emplace_back(base + a, base + b);
+            for (std::size_t b = 0; b < size; ++b) e.emplace_back(base + a, nextb + b);
+        }
+    }
+    return pattern_matrix(groups * size, e);
+}
+
+// A grid of nodes plus one "supply rail" node connected to every node: a dense row.
+SparseMatrix<double> grid_with_rail(std::size_t g) {
+    std::vector<std::pair<std::size_t, std::size_t>> e;
+    const std::size_t rail = g * g;
+    for (std::size_t r = 0; r < g; ++r)
+        for (std::size_t c = 0; c < g; ++c) {
+            const std::size_t v = r * g + c;
+            if (c + 1 < g) e.emplace_back(v, v + 1);
+            if (r + 1 < g) e.emplace_back(v, v + g);
+            e.emplace_back(v, rail);
+        }
+    return pattern_matrix(g * g + 1, e);
+}
+
+TEST(ordering_is_a_permutation) {
+    CHECK(minimum_degree_order(SparseMatrix<double>(0, 0, {0}, {}, {})).empty());
+    CHECK(is_permutation_of_n(minimum_degree_order(pattern_matrix(1, {})), 1));
+    CHECK(is_permutation_of_n(minimum_degree_order(pattern_matrix(50, {})), 50)); // diagonal only
+    CHECK(is_permutation_of_n(minimum_degree_order(pattern_matrix(6, {{0, 1}, {2, 3}, {4, 5}})), 6)); // pieces
+    CHECK(is_permutation_of_n(minimum_degree_order(random_sparse<double>(300, 4)), 300));
+    CHECK(is_permutation_of_n(minimum_degree_order(clique_ring(30, 6)), 180));
+    CHECK(is_permutation_of_n(minimum_degree_order(grid_with_rail(20)), 401));
+    CHECK(is_permutation_of_n(minimum_degree_order(Grid<double>(25).matrix()), 626));
+    // Unsymmetric pattern: ordering uses A + A^T.
+    SparseBuilder<double> b(5, 5);
+    for (std::size_t i = 0; i < 5; ++i) b.add(i, i, 1);
+    b.add(0, 4, 1), b.add(3, 1, 1);
+    CHECK(is_permutation_of_n(minimum_degree_order(b.build()), 5));
+}
+
+TEST(ordering_quality_close_to_exact_minimum_degree) {
+    // AMD trades exactness for speed; its fill should stay close to the exact method's.
+    const std::vector<SparseMatrix<double>> cases = {Grid<double>(30).matrix(), random_sparse<double>(400, 3),
+                                                     clique_ring(40, 5), grid_with_rail(25)};
+    for (const auto& A : cases) {
+        const std::size_t amd = fill_of(A, minimum_degree_order(A));
+        const std::size_t exact = fill_of(A, exact_minimum_degree(A));
+        std::vector<std::size_t> natural(A.cols());
+        std::iota(natural.begin(), natural.end(), std::size_t{0});
+        const std::size_t nat = fill_of(A, natural);
+        CHECK(amd <= exact + exact / 5 + 10); // within 20%
+        CHECK(amd <= nat); // the ring of groups is already in its best order: all three tie
+    }
 }
 
 // The simulator loop: same circuit, new values each step; refactor() reuses all the setup.
