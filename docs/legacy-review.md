@@ -10,11 +10,11 @@ Line numbers refer to the files under `legacy/` at tag `legacy`.
 | 1 | Copying a `matrix` (or `vector_m`) does not copy its data. The implicit copy constructor copies the `mat` pointer, so `matrix temp = *this;` and every pass-by-value argument share storage with the original. | `matrix.h` (no copy constructor) | `determinant()` turns `[5 7;9 4]` into `[5 7;0 -8.6]`; `inverse(P)` turns `P` into the identity |
 | 2 | Cramer is wrong because of #1: the first determinant changes the matrix before the others are computed. | `matrix.cpp:774` | The intro example `[5 7;9 4] C [6;9]` gives `2.665, -1.047` (correct: `0.9069, 0.2093`) |
 | 3 | Rank is wrong when a pivot column is zero all the way down: elimination never moves on to the next column for that row. | `matrix.cpp:939` | `rank([0 1;0 2])` is 2 (correct: 1) |
-| 4 | `nanf(0)` passes a null pointer: a crash on glibc. Reached on any dimension mismatch in `+ - *`. | `matrix.cpp:244, 262, 296`, `complex.cpp:279` | SEGV |
+| 4 | `nanf(0)` passes a null pointer: a crash on glibc. Reached on any dimension mismatch in `+ - *`. | `matrix.cpp:244, 262, 296`, `complex.cpp:282` | SEGV |
 | 5 | Inverse of a matrix larger than 50×50 writes past the 100 columns: the side-by-side matrix needs 2n. | `matrix.cpp:1044`, `m_inverse`, `divide` | heap-buffer-overflow |
 | 6 | The row and column limits are checked only for rows after the first, and only after elements are written. | `matrix.cpp:1450` | heap-buffer-overflow for a first row longer than 100 |
 | 7 | Memory leaks: each `matrix` allocates 80 KB with `new` and there is no destructor; each row operation leaks a `vector_m`. | `matrix.h:23`, `vector_m.h:11` | One 3×3 determinant leaks 92 KB in 115 allocations |
-| 8 | Non-integer powers of a complex number are right only for exponents like .5 and .25. | `complex.cpp:85` | `i^2.75` gives `1` |
+| 8 | Non-integer powers of a complex number are right only for exponents like .5 and .25. | `complex.cpp:73` | `i^2.75` gives `1` |
 | 9 | A doubled space adds an empty (zero) element. | `fill()` | `[1  2]` becomes 3 columns |
 | 10 | Exact `float ==` everywhere and no pivoting, so nearly singular matrices are not detected. | all elimination loops | inverse of `[.1 .2 .3;.4 .5 .6;.7 .8 .9]` has entries around 10⁶ |
 
