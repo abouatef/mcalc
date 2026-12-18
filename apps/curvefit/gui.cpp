@@ -208,6 +208,7 @@ void graph(App& app, const std::vector<double>& coeffs, const curvefit::Fit* fit
         ImPlotSpec line;
         line.LineColor = ImVec4(0.30f, 0.75f, 0.95f, 1);
         line.LineWeight = 2.5f;
+        line.Flags = ImPlotItemFlags_NoFit; // "fit view" fits the points, not the curve's far ends
         ImPlot::PlotLine("curve", xs, ys, N, line);
     }
 
