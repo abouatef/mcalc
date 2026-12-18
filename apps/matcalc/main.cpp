@@ -5,6 +5,7 @@
 //   matcalc -e "det(magic)" run one line
 //   ... | matcalc           run lines from a pipe
 #include "interpreter.hpp"
+#include "lineedit.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -18,15 +19,25 @@ static bool interactive() { return _isatty(_fileno(stdin)) != 0; }
 static bool interactive() { return isatty(STDIN_FILENO) != 0; }
 #endif
 
-static int run_stream(matcalc::Interpreter& in, std::istream& is, bool prompt) {
-    std::string line;
-    while (true) {
-        if (prompt) std::cout << ">> " << std::flush;
-        if (!std::getline(is, line)) break;
-        if (!in.run_line(line, std::cout)) return 0;
-        if (in.had_error() && !prompt) return 1; // scripts stop at the first error
+// The interactive prompt: line editing, and Up/Down through earlier lines (kept between sessions).
+static int run_terminal(matcalc::Interpreter& in) {
+    matcalc::LineEditor ed;
+    const std::string hist = matcalc::history_path();
+    if (!hist.empty()) matcalc::load_history(ed, hist);
+    while (auto line = matcalc::read_line(ed, ">> ")) {
+        if (ed.add_history(*line) && !hist.empty()) matcalc::append_history(hist, *line);
+        if (!in.run_line(*line, std::cout)) return 0;
     }
-    if (prompt) std::cout << "\n";
+    return 0;
+}
+
+// Scripts and pipes: no prompt, and stop at the first error.
+static int run_stream(matcalc::Interpreter& in, std::istream& is) {
+    std::string line;
+    while (std::getline(is, line)) {
+        if (!in.run_line(line, std::cout)) return 0;
+        if (in.had_error()) return 1;
+    }
     return 0;
 }
 
@@ -42,7 +53,7 @@ int main(int argc, char** argv) {
             std::cerr << "matcalc: cannot open " << argv[1] << "\n";
             return 2;
         }
-        return run_stream(in, f, false);
+        return run_stream(in, f);
     }
     if (argc != 1) {
         std::cout << "usage: matcalc [script | -e \"line\"]\n";
@@ -51,6 +62,7 @@ int main(int argc, char** argv) {
     const bool tty = interactive();
     if (tty)
         std::cout << "matcalc: matrix calculator. Type help for the list of operations, exit to leave.\n"
-                     "Example:  A = [5 7; 9 4];  x = A \\ [6; 9]\n\n";
-    return run_stream(in, std::cin, tty);
+                     "Example:  A = [5 7; 9 4];  x = A \\ [6; 9]\n"
+                     "Up and Down arrows recall earlier lines.\n\n";
+    return tty ? run_terminal(in) : run_stream(in, std::cin);
 }

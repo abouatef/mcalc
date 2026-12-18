@@ -43,7 +43,11 @@ x =
 >> roots([1 -3 2]), polyfit(0:4, [1.1 2.9 5.1 6.9 9], 1), fft([1 0 0 0])
 ```
 
-`help` lists everything. `matcalc script.m` runs a file, `matcalc -e "line"` one line. The old
+`help` lists everything. At the prompt, Up and Down go back through earlier lines (kept between
+sessions in `~/.matcalc_history`; set `MATCALC_HISTORY` to another file, or to nothing to keep
+none), and the line can be edited with the arrows, Home/End and the usual shell keys (Ctrl+A/E,
+Ctrl+U/K/W, Ctrl+L, Ctrl+C to drop the line, Ctrl+D to leave). `matcalc script.m` runs a file,
+`matcalc -e "line"` one line. The old
 one-letter operations map to: T `A'`, D `det(A)`, I `inv(A)`, C `A \ b`, E `rref(A)` or
 `rref_steps(A)`, R `rank(A)`.
 

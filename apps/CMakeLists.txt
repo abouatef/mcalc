@@ -1,7 +1,7 @@
 # The two programs built on the library.
 
 # matcalc: command-line matrix calculator (no dependencies).
-add_library(matcalc_core STATIC matcalc/interpreter.cpp)
+add_library(matcalc_core STATIC matcalc/interpreter.cpp matcalc/lineedit.cpp)
 target_include_directories(matcalc_core PUBLIC matcalc)
 target_link_libraries(matcalc_core PUBLIC mcalc::mcalc PRIVATE mcalc_dev_options)
 add_executable(matcalc matcalc/main.cpp)
@@ -15,7 +15,7 @@ target_link_libraries(curvefit PRIVATE mcalc::mcalc mcalc_dev_options)
 install(TARGETS curvefit)
 
 if(MCALC_BUILD_TESTS)
-  add_executable(apps_tests matcalc/test_interpreter.cpp curvefit/test_curvefit.cpp
+  add_executable(apps_tests matcalc/test_interpreter.cpp matcalc/test_lineedit.cpp curvefit/test_curvefit.cpp
     ${PROJECT_SOURCE_DIR}/tests/test_main.cpp)
   target_include_directories(apps_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests curvefit)
   target_link_libraries(apps_tests PRIVATE matcalc_core mcalc_dev_options)
