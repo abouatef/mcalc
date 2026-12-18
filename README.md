@@ -10,7 +10,9 @@ circuit simulator). Header-only; works with `double`, `float` and `std::complex`
 | `mcalc/lu.hpp` | `LU<T>`: factor once, solve many. `solve`, `inverse`, `determinant`, singularity check. Helpers `det`, `inverse`, `solve`, `right_divide` |
 | `mcalc/qr.hpp` | `QR<T>`: Householder QR with column pivoting. `rank`, least-squares `solve`. Helpers `rank`, `lstsq` |
 | `mcalc/sparse.hpp` | Sparse matrices for circuit-sized problems: `SparseBuilder` (stamps that add up, fast re-stamping), `SparseMatrix`, `SparseLU` (fill-reducing order, `factor`, fast `refactor` for new values, `solve`) |
-| `mcalc/fft.hpp` | `FFT<R>` (complex, any length) and `RealFFT<R>` (real input, half-length trick). Helpers `fft`, `ifft` |
+| `mcalc/eigen.hpp` | `Eigen<T>`: eigenvalues and eigenvectors of any square matrix (balanced Hessenberg QR). Helper `eigenvalues` |
+| `mcalc/poly.hpp` | `polyval`, `polyder`, `roots` (companion matrix), `PolyFit` / `polyfit` (least squares, interpolation), `poly_to_string` |
+| `mcalc/fft.hpp` | `FFT<R>` (complex, any length: mixed radix 2-3-4-5-...-31, Bluestein otherwise) and `RealFFT<R>` (real input, half-length trick). Helpers `fft`, `ifft` |
 | `mcalc/io.hpp` | `parse_matrix<T>("[1 2+3i; -i 4]")`, `to_string`, `format_scalar` |
 | `mcalc/mcalc.hpp` | All of the above |
 
@@ -54,8 +56,10 @@ One core of a Ryzen 5000U laptop, `-march=native`, g++ 14:
 | Real LU factorisation | 1000 x 1000 | 25 ms | 27 GFLOP/s |
 | Real LU, one solve with the factors | 1000 | 0.8 ms | |
 | Sparse LU, resistor-grid circuit (portable build) | 10,000 nodes | 19 ms, + 4 ms to choose the order (re-factor 8 ms, solve 0.6 ms) | |
-| Complex FFT, power of two | 65536 | 0.9 ms | |
-| Complex FFT, prime length (Bluestein) | 10007 | 0.7 ms | |
+| Complex FFT, power of two | 65536 | 0.48 ms | |
+| Complex FFT, mixed radix | 1000 | 0.006 ms | |
+| Complex FFT, prime length (Bluestein) | 10007 | 0.33 ms | |
+| Eigenvalues, real nonsymmetric | 100 x 100 | 4.8 ms (11 ms with eigenvectors) | |
 
 How: the multiply kernel keeps a 4 x 8 tile of the result in vector registers and works on cache-sized
 packed panels; LU is blocked like LAPACK so most of its work goes through that kernel; complex

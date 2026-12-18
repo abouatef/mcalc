@@ -1,5 +1,6 @@
 // Rough speed check of the core kernels. Build in Release: cmake -B build && cmake --build build
 // Run: ./build/bench/mcalc_bench
+#include <mcalc/eigen.hpp>
 #include <mcalc/fft.hpp>
 #include <mcalc/lu.hpp>
 #include <mcalc/qr.hpp>
@@ -58,6 +59,13 @@ template <class T> void bench_lu(std::size_t n, const char* name) {
                 flops / t * 1e-9, ts * 1e3);
 }
 
+static void bench_eigen(std::size_t n) {
+    auto A = random_matrix<double>(n, n);
+    double tv = best_of(3, [&] { sink = std::abs(mc::eigenvalues(A)[0]); });
+    double tw = best_of(3, [&] { sink = std::abs(mc::Eigen<double>(A).vectors()(0, 0)); });
+    std::printf("  eigen    n=%5zu  values only %8.2f ms   values + vectors %8.2f ms\n", n, tv * 1e3, tw * 1e3);
+}
+
 static void bench_fft(std::size_t n) {
     mc::FFT<double> plan(n);
     std::vector<cplx> x(n, cplx(1, 0.5));
@@ -65,7 +73,7 @@ static void bench_fft(std::size_t n) {
     double flops = 5.0 * double(n) * std::log2(double(n)); // conventional FFT flop count
     sink = std::abs(x[0]);
     std::printf("  FFT      n=%8zu %s  %8.3f ms  %6.2f GFLOP/s (5 n log2 n)\n", n,
-                (n & (n - 1)) ? "(Bluestein)" : "(radix-2)  ", t * 1e3, flops / t * 1e-9);
+                mc::FFT<double>::smooth(n) ? "(mixed radix)" : "(Bluestein)  ", t * 1e3, flops / t * 1e-9);
 }
 
 // Resistor grid circuit (g x g nodes, 1 V source at a corner): the kind of matrix a
@@ -136,6 +144,8 @@ int main() {
     }
     std::printf("FFT (complex, plan reused)\n");
     for (std::size_t n : {1024, 65536, 1 << 20, 1000, 10007, 100000}) bench_fft(n);
+    std::printf("Eigenvalues (real nonsymmetric)\n");
+    for (std::size_t n : {50, 100, 200, 400}) bench_eigen(n);
     std::printf("Sparse LU on resistor-grid circuits (fill = entries in L+U / entries in A)\n");
     for (std::size_t g : {30, 100, 200, 316}) bench_sparse(g);
     std::printf("Dense vs sparse on the same circuit\n");

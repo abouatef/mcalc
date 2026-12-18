@@ -30,8 +30,10 @@ static double max_diff(const std::vector<cplx>& a, const std::vector<cplx>& b) {
     return d;
 }
 
-// Power-of-two sizes (radix-2) and others, primes included (Bluestein).
-static const std::size_t kSizes[] = {1, 2, 3, 4, 5, 7, 8, 12, 16, 17, 64, 100, 127, 128, 243, 1000, 1024};
+// Powers of two (radix 4 and 2), mixed sizes (radix 3, 5 and generic small primes up to 31), and
+// sizes with a prime factor above 31 (Bluestein), primes included.
+static const std::size_t kSizes[] = {1,  2,  3,   4,   5,   6,   7,   8,   12,  16,   17,  31,  32,  37,   62,  64,
+                                     100, 127, 128, 143, 210, 243, 360, 899, 1000, 1009, 1024, 2048, 4096, 10007};
 
 TEST(fft_matches_naive_dft) {
     for (std::size_t n : kSizes) {

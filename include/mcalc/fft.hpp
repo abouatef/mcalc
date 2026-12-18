@@ -4,9 +4,12 @@
 //   RealFFT<double> rp(n); auto X = rp.forward(samples);         // real input, n/2+1 bins
 //
 // A plan precomputes twiddle factors once; reuse it for every transform of the same size.
-// Power-of-two sizes use an iterative radix-2 transform. Any other size uses Bluestein's
-// algorithm (a chirp convolution done with a power-of-two FFT), so every length is
-// O(n log n), primes included.
+// Sizes whose prime factors are all small (2, 3, 5, 7, ... up to 31; e.g. 1000 = 2^3 5^3) use a
+// mixed-radix transform: the length is split into factors and each pass does many small DFTs
+// of that size (radix 2, 3, 4 and 5 hand-written, larger primes generic). The passes use the
+// Stockham layout, which writes each pass in order into a second buffer, so no bit-reversal
+// shuffle is needed. Sizes with a larger prime factor use Bluestein's algorithm (a chirp
+// convolution done with a mixed-radix FFT), so every length is O(n log n), primes included.
 //
 // Conventions: forward X[k] = sum_t x[t] e^{-2 pi i k t / n}, unscaled;
 // inverse x[t] = (1/n) sum_k X[k] e^{+2 pi i k t / n}.
@@ -17,6 +20,7 @@
 
 #include <cmath>
 #include <complex>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <numbers>
@@ -31,11 +35,20 @@ public:
 
     explicit FFT(std::size_t n) : n_(n) {
         if (n <= 1) return;
-        if ((n & (n - 1)) == 0) {
-            init_radix2();
-        } else {
-            init_bluestein();
-        }
+        if (smooth(n)) init_stockham();
+        else init_bluestein();
+    }
+
+    /// Largest prime factor handled by the mixed-radix passes; sizes with a larger prime factor
+    /// go through Bluestein.
+    static constexpr std::size_t max_radix = 31;
+
+    /// True if every prime factor of n is at most max_radix (such sizes are the fastest).
+    static bool smooth(std::size_t n) {
+        if (n == 0) return false;
+        for (std::size_t p = 2; p <= max_radix; ++p)
+            while (n % p == 0) n /= p;
+        return n == 1;
     }
 
     std::size_t size() const noexcept { return n_; }
@@ -44,7 +57,7 @@ public:
         check(x.size());
         if (n_ <= 1) return;
         if (bluestein_) bluestein(x);
-        else radix2(x);
+        else stockham(x);
     }
 
     void inverse(std::span<C> x) const {
@@ -73,39 +86,148 @@ private:
         if (len != n_) throw dimension_error("FFT: input length does not match the plan size");
     }
 
-    void init_radix2() {
-        log2n_ = 0;
-        while ((std::size_t{1} << log2n_) < n_) ++log2n_;
-        rev_.resize(n_);
-        for (std::size_t i = 0; i < n_; ++i) {
-            std::size_t r = 0;
-            for (unsigned b = 0; b < log2n_; ++b) r |= ((i >> b) & 1u) << (log2n_ - 1 - b);
-            rev_[i] = static_cast<std::uint32_t>(r);
-        }
-        // Twiddles for each stage stored contiguously: the stage with half-length h uses
-        // tw_[h - 1 + j] = e^{-2 pi i j / (2h)}, j < h. n - 1 entries in total.
-        tw_.resize(n_ - 1);
-        for (std::size_t h = 1; h < n_; h <<= 1)
-            for (std::size_t j = 0; j < h; ++j) {
-                // Computed directly (not by recurrence) so every twiddle is accurate to rounding.
-                const long double a = -std::numbers::pi_v<long double> * static_cast<long double>(j) /
-                                      static_cast<long double>(h);
-                tw_[h - 1 + j] = C(static_cast<R>(std::cos(a)), static_cast<R>(std::sin(a)));
-            }
+    static C root(std::size_t k, std::size_t m) { // e^{-2 pi i k / m}, accurate to rounding
+        const long double a = -2 * std::numbers::pi_v<long double> * static_cast<long double>(k % m) /
+                              static_cast<long double>(m);
+        return C(static_cast<R>(std::cos(a)), static_cast<R>(std::sin(a)));
     }
 
-    void radix2(std::span<C> x) const {
-        for (std::size_t i = 0; i < n_; ++i)
-            if (i < rev_[i]) std::swap(x[i], x[rev_[i]]);
-        for (std::size_t h = 1; h < n_; h <<= 1) {
-            const C* w = tw_.data() + (h - 1);
-            for (std::size_t s = 0; s < n_; s += 2 * h) {
-                C* a = x.data() + s;
-                C* b = a + h;
-                for (std::size_t j = 0; j < h; ++j) {
-                    const C t = mul(b[j], w[j]);
-                    b[j] = a[j] - t;
-                    a[j] += t;
+    // One pass combines p transforms of length l into transforms of length L = l p; there are
+    // r = n / L of them. Transform k's output f is stored at f r + k, so the last pass (r = 1)
+    // leaves the result in natural order.
+    struct Pass {
+        std::size_t p, l, r, tw; // tw: offset of this pass's twiddles W_L^{q a} in tw_
+    };
+
+    void init_stockham() {
+        std::vector<std::size_t> f;
+        std::size_t m = n_;
+        while (m % 4 == 0) f.push_back(4), m /= 4;
+        for (std::size_t p = 2; p <= max_radix; ++p)
+            while (m % p == 0) f.push_back(p), m /= p;
+        std::size_t l = 1;
+        for (std::size_t p : f) {
+            const std::size_t L = l * p;
+            passes_.push_back({p, l, n_ / L, tw_.size()});
+            for (std::size_t a = 0; a < l; ++a)
+                for (std::size_t q = 1; q < p; ++q) tw_.push_back(root(q * a, L));
+            if (p > 5 && roots_[p].empty())
+                for (std::size_t j = 0; j < p; ++j) roots_[p].push_back(root(j, p));
+            l = L;
+        }
+    }
+
+    void stockham(std::span<C> x) const {
+        thread_local std::vector<C> work;
+        if (work.size() < n_) work.resize(n_);
+        C* src = x.data();
+        C* dst = work.data();
+        for (const Pass& ps : passes_) {
+            switch (ps.p) {
+            case 2: pass2(ps, src, dst); break;
+            case 3: pass3(ps, src, dst); break;
+            case 4: pass4(ps, src, dst); break;
+            case 5: pass5(ps, src, dst); break;
+            default: pass_generic(ps, src, dst); break;
+            }
+            std::swap(src, dst);
+        }
+        if (src != x.data()) std::copy(src, src + n_, x.data());
+    }
+
+    // Each pass: for every a < l and k < r, load z_q = src[(a p + q) r + k] W_L^{q a}, do a
+    // length-p DFT over q, store output b at dst[(a + l b) r + k].
+    static C mul_neg_i(C v) { return C(v.imag(), -v.real()); } // v * (-i)
+
+    void pass2(const Pass& ps, const C* src, C* dst) const {
+        const std::size_t l = ps.l, r = ps.r;
+        for (std::size_t a = 0; a < l; ++a) {
+            const C w1 = tw_[ps.tw + a];
+            const C* s = src + 2 * a * r;
+            C* d = dst + a * r;
+            for (std::size_t k = 0; k < r; ++k) {
+                const C z0 = s[k], z1 = mul(s[r + k], w1);
+                d[k] = z0 + z1;
+                d[l * r + k] = z0 - z1;
+            }
+        }
+    }
+
+    void pass3(const Pass& ps, const C* src, C* dst) const {
+        const std::size_t l = ps.l, r = ps.r;
+        const R h = R(0.86602540378443864676372317075293618L); // sqrt(3)/2
+        for (std::size_t a = 0; a < l; ++a) {
+            const C w1 = tw_[ps.tw + 2 * a], w2 = tw_[ps.tw + 2 * a + 1];
+            const C* s = src + 3 * a * r;
+            C* d = dst + a * r;
+            for (std::size_t k = 0; k < r; ++k) {
+                const C z0 = s[k], z1 = mul(s[r + k], w1), z2 = mul(s[2 * r + k], w2);
+                const C t1 = z1 + z2, t2 = z0 - t1 * R(0.5), t3 = mul_neg_i((z1 - z2) * h);
+                d[k] = z0 + t1;
+                d[l * r + k] = t2 + t3;
+                d[2 * l * r + k] = t2 - t3;
+            }
+        }
+    }
+
+    void pass4(const Pass& ps, const C* src, C* dst) const {
+        const std::size_t l = ps.l, r = ps.r;
+        for (std::size_t a = 0; a < l; ++a) {
+            const C* w = &tw_[ps.tw + 3 * a];
+            const C w1 = w[0], w2 = w[1], w3 = w[2];
+            const C* s = src + 4 * a * r;
+            C* d = dst + a * r;
+            for (std::size_t k = 0; k < r; ++k) {
+                const C z0 = s[k], z1 = mul(s[r + k], w1), z2 = mul(s[2 * r + k], w2), z3 = mul(s[3 * r + k], w3);
+                const C t0 = z0 + z2, t1 = z0 - z2, t2 = z1 + z3, t3 = mul_neg_i(z1 - z3);
+                d[k] = t0 + t2;
+                d[l * r + k] = t1 + t3;
+                d[2 * l * r + k] = t0 - t2;
+                d[3 * l * r + k] = t1 - t3;
+            }
+        }
+    }
+
+    void pass5(const Pass& ps, const C* src, C* dst) const {
+        const std::size_t l = ps.l, r = ps.r;
+        const R c1 = R(0.30901699437494742410229341718281906L);  // cos(2 pi / 5)
+        const R c2 = R(-0.80901699437494742410229341718281906L); // cos(4 pi / 5)
+        const R s1 = R(0.95105651629515357211643933337938214L);  // sin(2 pi / 5)
+        const R s2 = R(0.58778525229247312916870595463907277L);  // sin(4 pi / 5)
+        for (std::size_t a = 0; a < l; ++a) {
+            const C* w = &tw_[ps.tw + 4 * a];
+            const C* s = src + 5 * a * r;
+            C* d = dst + a * r;
+            for (std::size_t k = 0; k < r; ++k) {
+                const C z0 = s[k], z1 = mul(s[r + k], w[0]), z2 = mul(s[2 * r + k], w[1]),
+                        z3 = mul(s[3 * r + k], w[2]), z4 = mul(s[4 * r + k], w[3]);
+                const C b1 = z1 + z4, b2 = z2 + z3, d1 = z1 - z4, d2 = z2 - z3;
+                const C e1 = z0 + b1 * c1 + b2 * c2, e2 = z0 + b1 * c2 + b2 * c1;
+                const C f1 = mul_neg_i(d1 * s1 + d2 * s2), f2 = mul_neg_i(d1 * s2 - d2 * s1);
+                d[k] = z0 + b1 + b2;
+                d[l * r + k] = e1 + f1;
+                d[2 * l * r + k] = e2 + f2;
+                d[3 * l * r + k] = e2 - f2;
+                d[4 * l * r + k] = e1 - f1;
+            }
+        }
+    }
+
+    void pass_generic(const Pass& ps, const C* src, C* dst) const {
+        const std::size_t p = ps.p, l = ps.l, r = ps.r;
+        const C* rt = roots_[p].data();
+        std::array<C, max_radix> z;
+        for (std::size_t a = 0; a < l; ++a) {
+            const C* w = &tw_[ps.tw + (p - 1) * a];
+            const C* s = src + p * a * r;
+            C* d = dst + a * r;
+            for (std::size_t k = 0; k < r; ++k) {
+                z[0] = s[k];
+                for (std::size_t q = 1; q < p; ++q) z[q] = mul(s[q * r + k], w[q - 1]);
+                for (std::size_t b = 0; b < p; ++b) {
+                    C acc = z[0];
+                    for (std::size_t q = 1, e = b; q < p; ++q, e = (e + b) % p) acc += mul(z[q], rt[e]);
+                    d[b * l * r + k] = acc;
                 }
             }
         }
@@ -113,8 +235,13 @@ private:
 
     void init_bluestein() {
         bluestein_ = true;
-        std::size_t m = 1;
-        while (m < 2 * n_ - 1) m <<= 1;
+        std::size_t m = 2 * n_ - 1; // inner size: the next size made of 2s, 3s and 5s
+        auto nice = [](std::size_t v) {
+            for (std::size_t p : {2, 3, 5})
+                while (v % p == 0) v /= p;
+            return v == 1;
+        };
+        while (!nice(m)) ++m;
         inner_ = std::make_shared<FFT<R>>(m);
         chirp_.resize(n_);
         const std::uint64_t two_n = 2 * static_cast<std::uint64_t>(n_);
@@ -142,9 +269,9 @@ private:
     }
 
     std::size_t n_ = 0;
-    unsigned log2n_ = 0;
-    std::vector<std::uint32_t> rev_;
+    std::vector<Pass> passes_;
     std::vector<C> tw_;
+    std::array<std::vector<C>, max_radix + 1> roots_; // W_p^j for the generic passes
     bool bluestein_ = false;
     std::shared_ptr<FFT<R>> inner_; // shared so plans are cheap to copy; never modified after construction
     std::vector<C> chirp_, filter_;
