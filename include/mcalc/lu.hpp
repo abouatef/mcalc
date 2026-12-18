@@ -94,16 +94,33 @@ public:
     }
 
     /// Solves A X = B for every column of B at once.
+    /// Rows are handled in blocks: the contribution of all earlier blocks is subtracted with
+    /// one matrix-multiply call, so most of the work runs in the fast kernel.
     Matrix<T> solve(Matrix<T> B) const {
         check_solvable(B.rows());
         const std::size_t n = size(), m = B.cols();
+        if (n == 0 || m == 0) return B;
+        constexpr std::size_t NB = 64;
         for (std::size_t k = 0; k < n; ++k) B.swap_rows(k, piv_[k]);
-        for (std::size_t i = 0; i < n; ++i)
-            for (std::size_t j = 0; j < i; ++j) detail::axpy(m, T(-lu_(i, j)), B.row(j).data(), B.row(i).data());
-        for (std::size_t i = n; i-- > 0;) {
-            for (std::size_t j = i + 1; j < n; ++j) detail::axpy(m, T(-lu_(i, j)), B.row(j).data(), B.row(i).data());
-            const T inv = T(1) / lu_(i, i);
-            for (T& x : B.row(i)) x = mul(x, inv);
+        // L Y = P B, top to bottom
+        for (std::size_t i0 = 0; i0 < n; i0 += NB) {
+            const std::size_t i1 = std::min(n, i0 + NB);
+            if (i0 > 0) // B[i0:i1] -= L[i0:i1, 0:i0] * Y[0:i0]
+                detail::gemm_kernel(i1 - i0, m, i0, T(-1), &lu_(i0, 0), n, B.data(), m, &B(i0, 0), m);
+            for (std::size_t i = i0 + 1; i < i1; ++i)
+                for (std::size_t j = i0; j < i; ++j) detail::axpy(m, T(-lu_(i, j)), &B(j, 0), &B(i, 0));
+        }
+        // U X = Y, bottom to top
+        for (std::size_t i1 = n; i1 > 0;) {
+            const std::size_t i0 = i1 > NB ? i1 - NB : 0;
+            if (i1 < n) // B[i0:i1] -= U[i0:i1, i1:n] * X[i1:n]
+                detail::gemm_kernel(i1 - i0, m, n - i1, T(-1), &lu_(i0, i1), n, &B(i1, 0), m, &B(i0, 0), m);
+            for (std::size_t i = i1; i-- > i0;) {
+                for (std::size_t j = i + 1; j < i1; ++j) detail::axpy(m, T(-lu_(i, j)), &B(j, 0), &B(i, 0));
+                const T inv = T(1) / lu_(i, i);
+                for (T& x : B.row(i)) x = mul(x, inv);
+            }
+            i1 = i0;
         }
         return B;
     }

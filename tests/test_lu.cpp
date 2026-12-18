@@ -64,6 +64,7 @@ TEST(inverse_small_and_large) {
     check_inverse<double>(2);
     check_inverse<double>(60);
     check_inverse<double>(150);
+    check_inverse<double>(300); // several 64-row blocks in the blocked solve
     check_inverse<cplx>(97);
 }
 
