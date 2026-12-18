@@ -1,0 +1,9 @@
+/build*/
+/out/
+.vs/
+.vscode/
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
