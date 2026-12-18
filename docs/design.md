@@ -36,9 +36,26 @@ each extra right-hand side costs O(n^2).
 more reliable than counting zero rows after elimination, and for least squares (curve fitting).
 
 **FFT** (`FFT<R>`, `RealFFT<R>`). A plan holds precomputed twiddles, each computed directly in `long double`
-rather than by recurrence, so errors do not accumulate. Power-of-two sizes: iterative radix-2 with each
-stage's twiddles stored contiguously. Other sizes: Bluestein (chirp-z) through a power-of-two FFT, so every
-length is O(n log n). Real input of even length runs as a complex FFT of half the length.
+rather than by recurrence, so errors do not accumulate. Sizes whose prime factors are all at most 31: a
+mixed-radix Stockham transform, one pass per factor (radix 4 first, then 2, 3, 5 hand-written, larger primes
+by a generic small DFT). Stockham writes each pass in order into a second buffer, so there is no
+bit-reversal shuffle and the inner loop runs over contiguous memory. Against the first, radix-2 version:
+65,536 points 1.06 → 0.63 ms, 2^20 points 63 → 30 ms (portable build). Other sizes: Bluestein (chirp-z)
+through a mixed-radix FFT of the next 2-3-5 size at least 2n - 1 (100,000 points: 16.8 → 1.1 ms, since
+100,000 = 2^5 5^5 now needs no Bluestein at all). Real input of even length runs as a complex FFT of half
+the length.
+
+**Eigenvalues** (`Eigen<T>`, `eigen.hpp`). As LAPACK's geev: balancing (isolate eigenvalues by
+permutation, then scale by powers of two), Householder reduction to Hessenberg form, complex single-shift
+QR with the Wilkinson shift and an exceptional shift every 10 steps, eigenvectors by back-substitution in
+the Schur form. Complex arithmetic throughout, also for real matrices (simpler, one code path); Hermitian
+input gets exactly real eigenvalues. GCC's auto-vectorisation is turned off for the QR sweep: with AVX2 it
+made the strided column updates about 2x slower. 100x100 real: 4.8 ms values only, 11 ms with vectors
+(native build).
+
+**Polynomials** (`poly.hpp`). Roots as eigenvalues of the companion matrix (balancing matters here).
+`PolyFit` does least squares in a shifted and scaled variable t in [-1, 1] through pivoted QR, and evaluates
+in t; the powers-of-x coefficients are for display, since evaluating them far from x = 0 cancels badly.
 
 **Sparse LU** (`SparseLU<T>`, `sparse.hpp`). Compressed-column storage. Steps, kept separate so a simulator
 pays for each only when needed:
@@ -74,10 +91,10 @@ For a circuit simulator, roughly in order of importance:
    are factored separately. Helps circuits with one-way coupling (controlled sources, digital blocks).
 2. **Stamping helpers** for MNA (conductance, current source, voltage source with its branch) on top of
    `SparseBuilder`.
-3. **FFT speed**: radix-4 / split-radix stages, and mixed-radix (2, 3, 5) for sizes like 1000 rather than
-   Bluestein, which is about 3x slower than a power-of-two size. Large sizes (over about 64k points) are
-   limited by memory bandwidth; a Stockham or cache-blocked (six-step) layout would help.
-4. **Eigenvalues** (Hessenberg + shifted QR) for pole/zero analysis and for the calculator.
+3. **FFT**: explicit SIMD butterflies and radix 8; large sizes (over about 256k points) are limited by
+   memory bandwidth, where a cache-blocked (six-step) layout would help.
+4. **Eigenvalues**: Francis double-shift QR in real arithmetic for real matrices (LAPACK's dhseqr), about
+   2-3x faster than the complex path, with exact conjugate pairs; a symmetric solver (tridiagonal QR).
 5. **Threads** for large dense multiply and LU (OpenMP over column blocks of the trailing update). Not needed
    for sizes a simulator typically sees.
 6. A complex `gemm` with vector extensions (currently at about 30 GFLOP/s through the portable kernel).

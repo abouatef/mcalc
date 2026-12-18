@@ -37,7 +37,7 @@ if(MCALC_BUILD_TESTS)
   enable_testing()
   add_executable(mcalc_tests
     tests/test_main.cpp tests/test_matrix.cpp tests/test_lu.cpp tests/test_qr.cpp
-    tests/test_fft.cpp tests/test_io.cpp tests/test_sparse.cpp)
+    tests/test_fft.cpp tests/test_io.cpp tests/test_sparse.cpp tests/test_eigen.cpp)
   target_link_libraries(mcalc_tests PRIVATE mcalc::mcalc mcalc_dev_options)
   add_test(NAME mcalc_tests COMMAND mcalc_tests)
 endif()
