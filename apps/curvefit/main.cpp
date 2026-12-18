@@ -89,12 +89,16 @@ int main(int argc, char** argv) {
     std::printf("points:  %zu\n", pts.size());
     std::printf("degree:  %zu (%s)\n", f.degree,
                 degree < 0 ? "through every point" : "least squares");
-    std::printf("%s\n", curvefit::equation(curvefit::clean_coefficients(f.coeffs, f.xmax), digits).c_str());
+    const auto cleaned = curvefit::clean_coefficients(f.coeffs, f.xmax);
+    std::printf("%s\n", curvefit::equation(cleaned, digits).c_str());
+    if (const auto note = curvefit::lower_degree_note(cleaned, f.degree); !note.empty())
+        std::printf("note: %s\n", note.c_str());
     std::printf("rms error: %.*g\n", digits, f.poly->rms_error());
     std::printf("coefficients, highest power first:");
-    for (std::size_t k = f.coeffs.size(); k-- > 0;) std::printf(" %.*g", 17, f.coeffs[k]);
+    for (std::size_t k = cleaned.size(); k-- > 0;) std::printf(" %.*g", 17, cleaned[k]);
     std::printf("\n");
-    const auto roots = curvefit::real_roots(f.coeffs);
+    const auto roots = curvefit::real_roots(cleaned); // not the raw ones: rounding noise in a top
+                                                      // term would add a root near 1e16
     if (!roots.empty()) {
         std::printf("crosses y = 0 at x =");
         for (double r : roots) std::printf(" %.*g", digits, r);

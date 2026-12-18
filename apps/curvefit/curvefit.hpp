@@ -125,6 +125,21 @@ inline std::vector<double> clean_coefficients(std::vector<double> c, double xmax
     return c;
 }
 
+/// When the fitted curve's top terms are 0 (after clean_coefficients), says so in plain words:
+/// "the best degree-3 curve has no x^3 term, so it is the same as degree 2". Some point sets do
+/// that exactly, e.g. x placed symmetrically around 0 with a lopsided part that is a straight
+/// line. Returns "" when every term up to the chosen degree is used.
+inline std::string lower_degree_note(const std::vector<double>& cleaned, std::size_t degree) {
+    std::size_t used = 0;
+    for (std::size_t k = 0; k < cleaned.size(); ++k)
+        if (cleaned[k] != 0) used = k;
+    if (degree == 0 || used >= degree) return {};
+    const std::string d = std::to_string(degree), u = std::to_string(used);
+    const std::string missing = used + 1 == degree ? "no x^" + d + " term" : "no terms above x^" + u;
+    return "For these points the best degree-" + d + " curve has " + missing + ", so it is the same as degree " +
+           u + (used == 0 ? " (a flat line)" : "") + ".";
+}
+
 /// "y = 2x^2 - 3x + 1".
 inline std::string equation(const std::vector<double>& coeffs, int digits = 6) {
     return "y = " + mc::poly_to_string(coeffs, digits);

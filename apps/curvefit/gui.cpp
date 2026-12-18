@@ -34,7 +34,9 @@ enum Mode { THROUGH_ALL, BEST_FIT, LINE, TYPED };
 constexpr int max_degree = 30;
 
 struct App {
-    std::vector<Point> pts{{-6, -3}, {-3, 2.5}, {0, 1}, {3, 3.5}, {6, -1}}; // example to start from
+    // Example to start from. Not symmetric around x = 0, so each degree from 0 to 5 gives a
+    // visibly different curve (with x = -6, -3, 0, 3, 6 the best cubic had no x^3 term).
+    std::vector<Point> pts{{-6, -4}, {-4, 2}, {-1.5, 3}, {1, 0.5}, {3.5, 2.5}, {6, 1}};
     std::vector<std::vector<Point>> undo;
     int mode = THROUGH_ALL;
     int degree = 2;
@@ -131,6 +133,11 @@ void controls(App& app, const std::vector<double>& coeffs, const curvefit::Fit* 
         if (fit) {
             if (app.mode == THROUGH_ALL) ImGui::Text("Passes through all %zu points", app.pts.size());
             else ImGui::Text("RMS distance from the points: %.4g", fit->poly->rms_error());
+            if (const auto note = curvefit::lower_degree_note(coeffs, fit->degree); !note.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.35f, 1));
+                ImGui::TextWrapped("%s", note.c_str());
+                ImGui::PopStyleColor();
+            }
         }
         const auto roots = curvefit::real_roots(coeffs);
         if (!roots.empty()) {
@@ -324,6 +331,7 @@ int main(int argc, char** argv) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
+    ImPlot::GetStyle().FitPadding = ImVec2(0.08f, 0.12f); // "fit view" leaves a margin: no point on the edge
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // no imgui.ini next to the program
     ImGui::StyleColorsDark();

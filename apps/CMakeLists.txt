@@ -25,6 +25,11 @@ if(MCALC_BUILD_TESTS)
   set_tests_properties(matcalc_script PROPERTIES PASS_REGULAR_EXPRESSION "0\\.90698")
   add_test(NAME curvefit_file COMMAND curvefit -d 1 ${CMAKE_CURRENT_SOURCE_DIR}/curvefit/example.csv)
   set_tests_properties(curvefit_file PROPERTIES PASS_REGULAR_EXPRESSION "y = 1\\.98x \\+ 1\\.04")
+  # Symmetric points: degree 3 is really degree 2, said in a note, and no stray root near 1e16.
+  add_test(NAME curvefit_lower_degree COMMAND curvefit -d 3 ${CMAKE_CURRENT_SOURCE_DIR}/curvefit/symmetric.csv)
+  set_tests_properties(curvefit_lower_degree PROPERTIES
+    PASS_REGULAR_EXPRESSION "same as degree 2.*crosses y = 0 at x = -4\\.15578 5\\.46828\n"
+    FAIL_REGULAR_EXPRESSION "e\\+1")
 endif()
 
 # curvefit-gui: the window. Off by default because it downloads Dear ImGui, ImPlot and (if GLFW
