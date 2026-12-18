@@ -1,29 +1,73 @@
 # mcalc
 
-A complex-number matrix library with two programs built on it:
+A small, fast, dependency-free C++20 library for dense linear algebra and FFTs, meant to be the
+numeric core of other projects (a matrix calculator, curve fitting, and later things like a
+circuit simulator). Header-only; works with `double`, `float` and `std::complex` of them.
 
-- **matcalc**: a command-line matrix calculator (`+ - * / ^`, transpose, determinant, inverse, Cramer, elimination, rank)
-- **curvefit**: click points, get a polynomial through them (or fitted to them)
+| Header | What |
+|---|---|
+| `mcalc/matrix.hpp` | `Matrix<T>`: row-major, value semantics. `+ - *`, `gemm` (C = αAB + βC), `matvec`, `transpose`, `adjoint`, `power`, norms |
+| `mcalc/lu.hpp` | `LU<T>`: factor once, solve many. `solve`, `inverse`, `determinant`, singularity check. Helpers `det`, `inverse`, `solve`, `right_divide` |
+| `mcalc/qr.hpp` | `QR<T>`: Householder QR with column pivoting. `rank`, least-squares `solve`. Helpers `rank`, `lstsq` |
+| `mcalc/fft.hpp` | `FFT<R>` (complex, any length) and `RealFFT<R>` (real input, half-length trick). Helpers `fft`, `ifft` |
+| `mcalc/io.hpp` | `parse_matrix<T>("[1 2+3i; -i 4]")`, `to_string`, `format_scalar` |
+| `mcalc/mcalc.hpp` | All of the above |
 
-This repo brings together two of my early C++ projects,
-[MatrixCalc](https://github.com/abouatef/MatrixCalc) and [CurveFit](https://github.com/abouatef/CurveFit),
-with their history kept. CurveFit carried its own older copy of the matrix code, so the two belong together.
+```cpp
+#include <mcalc/lu.hpp>
+#include <mcalc/io.hpp>
 
-## Layout
+auto A = mc::parse_matrix<double>("[5 7; 9 4]");
+mc::LU<double> lu(A);                                 // factor once ...
+auto x = lu.solve(std::vector<double>{6, 9});         // ... solve many times: x = {0.9070, 0.2093}
+std::cout << mc::to_string(lu.inverse()) << '\n';
+```
+
+Errors are exceptions derived from `mc::error`: `dimension_error`, `singular_error`, `parse_error`
+(which carries the position of the problem).
+
+## Build and test
+
+```sh
+cmake -S . -B build            # Release by default
+cmake --build build -j
+ctest --test-dir build         # or ./build/mcalc_tests [name-filter]
+./build/mcalc_bench            # speed check
+```
+
+Options: `-DMCALC_NATIVE=ON` compiles for this machine's CPU (AVX2/FMA on x86: about 2.5x faster
+matrix multiply; the binaries may not run on older CPUs). `-DMCALC_SANITIZE=ON` builds the tests with
+AddressSanitizer and UBSan.
+
+To use it from another CMake project: `add_subdirectory(mcalc)` (or `FetchContent`), or
+`cmake --install build` and then `find_package(mcalc)`; in both cases link `mcalc::mcalc`.
+
+## Performance
+
+One core of a Ryzen 5000U laptop, `-march=native`, g++ 14:
+
+| Operation | Size | Time | Rate |
+|---|---|---|---|
+| Real matrix multiply | 1024 x 1024 | 61 ms | 35 GFLOP/s |
+| Complex matrix multiply | 512 x 512 | 35 ms | 31 GFLOP/s |
+| Real LU factorisation | 1000 x 1000 | 25 ms | 27 GFLOP/s |
+| Real LU, one solve with the factors | 1000 | 0.8 ms | |
+| Complex FFT, power of two | 65536 | 0.9 ms | |
+| Complex FFT, prime length (Bluestein) | 10007 | 0.7 ms | |
+
+How: the multiply kernel keeps a 4 x 8 tile of the result in vector registers and works on cache-sized
+packed panels; LU is blocked like LAPACK so most of its work goes through that kernel; complex
+arithmetic avoids `std::complex`'s slow NaN-recovery path. See `docs/design.md`.
+
+## Repository
 
 | Path | What |
 |---|---|
-| `legacy/matrixcalc/` | The original calculator, unchanged (Windows, MSVC) |
-| `legacy/curvefit/` | The original curve plotter. Cay Horstmann's `ccc_*` textbook graphics library it was built against is **not** included (it is not freely redistributable), so this folder does not build on its own. |
-| `docs/legacy-review.md` | Review of the original code: confirmed bugs and what the rewrite should fix |
+| `include/mcalc/` | The library |
+| `tests/` | Tests, including regression tests for every bug found in the legacy code |
+| `bench/` | Benchmark |
+| `docs/design.md` | Design notes and what comes next |
+| `docs/legacy-review.md` | Review of the original code |
+| `legacy/` | The original [MatrixCalc](https://github.com/abouatef/MatrixCalc) and [CurveFit](https://github.com/abouatef/CurveFit) (tag `legacy`). Cay Horstmann's `ccc_*` graphics library that CurveFit used is not included (not freely redistributable), so `legacy/curvefit` does not build on its own. |
 
-The tag `legacy` marks the imported, unmodified state.
-
-## Plan
-
-1. `lib/`: one matrix library using `std::complex<double>` and `std::vector` storage (no 100×100 limit, no leaks),
-   with a single LU-with-partial-pivoting core that determinant, inverse, solve and rank all use, tolerance-based comparisons, and exceptions for errors.
-2. `tests/`: the bugs in `docs/legacy-review.md` become regression tests.
-3. `apps/matcalc/`: a portable command-line program with a rewritten parser (scientific notation, any whitespace).
-4. `apps/curvefit/`: uses `lib/`; least-squares fit of a chosen degree as well as exact interpolation, with a freely licensed GUI library.
-5. CMake build, plus CI with gcc, clang and MSVC, including sanitizers.
+The calculator and curve-fitting programs will be rewritten on top of the library under `apps/`.
