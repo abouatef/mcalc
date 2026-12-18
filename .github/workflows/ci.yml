@@ -12,14 +12,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "Linux GCC",             os: ubuntu-latest,  cxx: g++,     type: Release, flags: "" }
+          - { name: "Linux GCC",             os: ubuntu-latest,  cxx: g++,     type: Release, flags: "-DMCALC_BUILD_GUI=ON" }
           - { name: "Linux GCC sanitizers",  os: ubuntu-latest,  cxx: g++,     type: Debug,   flags: "-DMCALC_SANITIZE=ON" }
           - { name: "Linux Clang",           os: ubuntu-latest,  cxx: clang++, type: Release, flags: "" }
           - { name: "Linux Clang AVX2",      os: ubuntu-latest,  cxx: clang++, type: Release, flags: "-DMCALC_NATIVE=ON" }
-          - { name: "macOS ARM64",           os: macos-latest,   cxx: clang++, type: Release, flags: "" }
-          - { name: "Windows MSVC",          os: windows-latest, cxx: "",      type: Release, flags: "" }
+          - { name: "macOS ARM64",           os: macos-latest,   cxx: clang++, type: Release, flags: "-DMCALC_BUILD_GUI=ON" }
+          - { name: "Windows MSVC",          os: windows-latest, cxx: "",      type: Release, flags: "-DMCALC_BUILD_GUI=ON" }
     steps:
       - uses: actions/checkout@v4
+      - name: Install window libraries (curvefit-gui)
+        if: runner.os == 'Linux' && contains(matrix.flags, 'MCALC_BUILD_GUI')
+        run: sudo apt-get update && sudo apt-get install -y libglfw3-dev libgl-dev
       - name: Configure
         shell: bash
         run: |
