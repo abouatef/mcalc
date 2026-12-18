@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How mcalc got faster</title>
+<meta name="claude:search" content="A plain-language explainer of how a C++ matrix and FFT library was made much faster, with working demos. Readers step through a tiled matrix multiply, play with a two-tone spectrum analyser built on an FFT, and switch the elimination order on a resistor-grid circuit to watch fill-in appear. Styled like a newspaper graphics page with bar charts and small diagrams.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--ink:light-dark(#1a1817,#f4e7e2);--soft:light-dark(#5b4e49,#c2aea6);--teal:light-dark(#0d7680,#4fb8c1);--claret:light-dark(#990f3d,#ef7a9c);--card:light-dark(#fff3ee,#271d19);--line:light-dark(rgba(26,24,23,.18),rgba(255,255,255,.16));--cell:light-dark(#f6cfc4,#3a2b25)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(32px,5vw,50px);line-height:1.05;margin:0 0 14px;max-width:20ch}
+h2{font-weight:800;font-size:clamp(26px,3.4vw,38px);line-height:1.08;margin:0 0 12px;max-width:26ch}
+h3{font-size:18px;margin:26px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{font-size:18px;max-width:60ch}
+.soft{color:var(--soft)}
+small,.note{font-size:13.5px;color:var(--soft)}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(20px,3vw,44px);align-items:start}
+.panel{background:var(--card);border-radius:10px;padding:18px}
+.nav{display:flex;gap:18px;overflow-x:auto;padding:12px max(5vw,16px);border-block:1px solid var(--line);font-weight:600;white-space:nowrap}
+.nav a{color:var(--ink);text-decoration:none;flex:none}.nav a:hover{color:var(--teal)}
+.alt{background:var(--card)}.alt .panel{background:var(--bg)}
+/* hero bars */
+.cmp{display:grid;gap:16px;margin-top:8px}
+.cmp .row{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.cmp .lab{font-weight:600}
+.bar{display:flex;align-items:center;gap:8px;font-size:14px}
+.bar i{display:block;height:20px;border-radius:3px;min-width:3px}
+.old i{background:var(--soft)}.new i{background:var(--teal)}
+.bar b{white-space:nowrap}
+.big{font-size:clamp(40px,6vw,64px);font-weight:800;line-height:1;color:var(--claret)}
+/* steps */
+.steps{display:grid;gap:8px;margin:10px 0}
+.steps div{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:8px;align-items:baseline}
+.steps span{font-weight:800;color:var(--teal)}
+code,.m{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em}
+/* controls */
+button,.seg label{font:600 15px "Libre Franklin",sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible,.seg input:focus-visible+label{outline:3px solid var(--teal);outline-offset:2px}
+button.on,.seg input:checked+label{background:var(--ink);color:var(--bg)}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}
+.seg{display:flex;flex-wrap:wrap;gap:6px}.seg input{position:absolute;opacity:0;pointer-events:none}.seg label{display:inline-flex;align-items:center}
+input[type=range]{width:100%;accent-color:var(--teal);height:32px}
+.slider{display:grid;grid-template-columns:auto minmax(0,1fr) 3.2em;gap:10px;align-items:center;font-size:15px}
+.slider output{font-weight:800;text-align:right}
+.stats{display:flex;flex-wrap:wrap;gap:8px 26px;margin:10px 0}
+.stats div{font-size:13.5px;color:var(--soft)}.stats b{display:block;font-size:24px;color:var(--ink);font-weight:800}
+.stats .hot b{color:var(--claret)}
+/* matrix demo */
+.mats{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.mat{display:grid;grid-template-columns:repeat(8,1fr);gap:2px;width:min(30%,150px);min-width:96px}
+.mat div{aspect-ratio:1;background:var(--cell);border-radius:2px;transition:background .12s}
+.mat .a{background:var(--teal)}.mat .c{background:var(--claret)}.mat .done{background:light-dark(#d79a8b,#6b4337)}
+.mats figcaption{font-size:13px;color:var(--soft);text-align:center;margin-top:4px}
+.mats figure{margin:0}
+.op{font-weight:800;font-size:22px}
+/* lanes */
+.lanes{display:grid;gap:10px;margin:12px 0}
+.lane{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:10px;align-items:center;font-size:14px}
+.cells{display:flex;gap:4px}.cells span{flex:1;height:26px;border-radius:4px;background:var(--teal);display:grid;place-items:center;color:var(--bg);font-weight:800;font-size:12px;max-width:60px}
+/* svg */
+svg{display:block;width:100%;height:auto}
+svg text{fill:currentColor;font:12px "Libre Franklin",sans-serif}
+figure{margin:0}
+#ckt,#spy{max-width:340px;margin-inline:auto}
+figcaption{font-size:13.5px;color:var(--soft);margin-top:6px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13.5px;color:var(--soft)}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+footer{font-size:13.5px;color:var(--soft)}
+@media (prefers-reduced-motion:reduce){.mat div{transition:none}}
+</style>
+</head>
+<body>
+
+<header class="band">
+ <div class="wrap two">
+  <div>
+   <h1>The new matrix code is 19 to 3,900 times faster than your old code</h1>
+   <p class="lede">The gains come from three ideas: <b>do less work</b> (smarter methods), <b>keep the processor fed</b> (use its fast memory and its parallel instructions), and <b>skip the zeros</b> (circuit matrices are almost empty). This page shows each one working.</p>
+   <p class="note">All times measured on your Ryzen 5000U laptop, same tasks for old and new code.</p>
+  </div>
+  <div class="panel">
+   <div class="cmp" id="hero"></div>
+   <p class="note" style="margin-top:12px">Bars are to scale within each task. The old solver's answer was also wrong: "not a number" for all 50 unknowns.</p>
+  </div>
+ </div>
+</header>
+
+<nav class="nav" aria-label="Sections">
+ <a href="#less-work">1. Do less work</a><a href="#fed">2. Keep the processor fed</a><a href="#fft">3. The FFT</a><a href="#sparse">4. Skip the zeros</a>
+</nav>
+
+<section class="band" id="less-work">
+ <div class="wrap">
+  <h2>1. Solve by eliminating once, not 51 times</h2>
+  <div class="two">
+   <div>
+    <p>Your old code solved equations with <b>Cramer's rule</b>: one determinant for the whole system, plus one more per unknown. Each determinant is itself a full elimination, so 50 unknowns meant 51 eliminations.</p>
+    <p>The new code does the elimination <b>once</b> (this is called an LU factorisation), then reads the answer off with a quick backward pass. Your welcome-screen example:</p>
+    <div class="panel">
+     <div class="m">5x + 7y = 6<br>9x + 4y = 9</div>
+     <div class="steps">
+      <div><span>1</span><p>Subtract 9/5 of row 1 from row 2 to remove x: <span class="m">−8.6 y = −1.8</span></p></div>
+      <div><span>2</span><p>So <span class="m">y = 0.2093</span>.</p></div>
+      <div><span>3</span><p>Put y back into row 1: <span class="m">x = (6 − 7·0.2093) / 5 = 0.9070</span>.</p></div>
+     </div>
+     <p class="note" style="margin:0">Cramer's rule would compute three determinants here: of the matrix, and of it with each column replaced by the right-hand side.</p>
+    </div>
+   </div>
+   <div class="panel">
+    <div class="slider"><label for="nEq">Unknowns</label><input type="range" id="nEq" min="2" max="200" value="50"><output id="nEqOut">50</output></div>
+    <div class="stats">
+     <div>Cramer's rule<b id="crOps">–</b>multiply-adds</div>
+     <div>Eliminate once<b id="luOps">–</b>multiply-adds</div>
+     <div class="hot">Less work by<b id="luRatio">–</b></div>
+    </div>
+    <div class="bar old"><i id="crBar" style="width:100%"></i></div>
+    <div class="bar new" style="margin-top:6px"><i id="luBar"></i></div>
+    <p class="note" style="margin-top:10px">Counts use the textbook formulas: about n³/3 per elimination. The measured gap at 50 unknowns (3,900×) is larger still, because the old code also wasted time on memory requests.</p>
+   </div>
+  </div>
+
+  <div class="two" style="margin-top:28px">
+   <div>
+    <h3>Factor once, solve many times</h3>
+    <p>The elimination steps don't depend on the right-hand side. So the new code keeps them, and every further right-hand side costs only the quick passes: 0.8 ms instead of 25 ms for 1,000 unknowns. It is like characterising an amplifier once and then predicting its output for any input. A simulator does exactly this at every frequency point and every time step.</p>
+   </div>
+   <div>
+    <h3>Why rows get swapped (pivoting)</h3>
+    <p>Elimination divides by the number on the diagonal. If that number is tiny, the division acts like a huge-gain stage: it amplifies the small rounding errors every computer makes, the way a high-gain amplifier amplifies its offset. The fix is to swap in the row with the largest number first. In this system, eliminating without swapping gives <b>x = 0</b>; with the swap the new code gets the correct <b>x = 1</b>:</p>
+    <div class="panel m">0.00000000000000000001·x + y = 1<br>x + y = 2</div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="fed">
+ <div class="wrap">
+  <h2>2. Keep the processor fed</h2>
+  <div class="two">
+   <div>
+    <p>A processor can do a multiply-add in a fraction of a nanosecond, but fetching a number from main memory takes about 100 times longer. Close to the processor sit small, fast memories (registers and caches) that hold what is being worked on, like the parts on your bench compared with the store room.</p>
+    <p>So the speed of a matrix multiply depends mostly on <b>how many numbers must be fetched per multiply-add</b>. The old code fetched two numbers for every multiply-add. The new code works on a <b>tile</b>: four rows by eight columns of the result stay inside the processor while it runs along the matrices, and each fetched number is used 4 or 8 times.</p>
+    <div class="lanes" id="mem"></div>
+    <p class="note">Wait in processor clock cycles, about; exact values vary between processors.</p>
+   </div>
+   <div class="panel">
+    <div class="seg" role="radiogroup" aria-label="Method">
+     <input type="radio" name="mode" id="mOld" value="old"><label for="mOld">Old: one at a time</label>
+     <input type="radio" name="mode" id="mNew" value="new" checked><label for="mNew">New: tiles</label>
+    </div>
+    <div class="mats" style="margin-top:14px">
+     <figure><div class="mat" id="mA"></div><figcaption>A</figcaption></figure>
+     <span class="op">×</span>
+     <figure><div class="mat" id="mB"></div><figcaption>B</figcaption></figure>
+     <span class="op">=</span>
+     <figure><div class="mat" id="mC"></div><figcaption>C (result)</figcaption></figure>
+    </div>
+    <div class="ctl"><button id="play" class="on">Pause</button><button id="step">Step</button><button id="reset">Reset</button></div>
+    <div class="stats">
+     <div>Multiply-adds<b id="sOps">0</b>of 512</div>
+     <div>Numbers fetched<b id="sLoads">0</b></div>
+     <div class="hot">Fetched per multiply-add<b id="sRatio">–</b></div>
+    </div>
+    <div class="legend"><span><i style="background:var(--teal)"></i>being read</span><span><i style="background:var(--claret)"></i>being built, held in the processor</span></div>
+   </div>
+  </div>
+
+  <h3 style="margin-top:34px">What the "native" setting adds: wider instructions</h3>
+  <div class="two">
+   <div>
+    <p>Modern processors have instructions that work on several numbers at once, like a wide data bus. The compiler normally uses only the 2-wide ones that every PC since about 2003 understands, so the program runs anywhere. Your Ryzen also has 4-wide instructions (AVX2), plus one that does a multiply and an add in a single step (FMA).</p>
+    <p>The native setting tells the compiler to use everything <i>this</i> processor has. The price: the program may refuse to start on an older PC, so it is off unless you ask for it.</p>
+   </div>
+   <div>
+    <div class="lanes">
+     <div class="lane"><span>Plain C++ loop</span><div class="cells"><span>×+</span></div></div>
+     <div class="lane"><span>Default build (2-wide)</span><div class="cells"><span>×+</span><span>×+</span></div></div>
+     <div class="lane"><span>Native build (4-wide, fused)</span><div class="cells"><span>×+</span><span>×+</span><span>×+</span><span>×+</span></div></div>
+    </div>
+    <div class="cmp" id="native"></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="fft">
+ <div class="wrap">
+  <h2>3. The FFT: a spectrum analyser that does n·log n work instead of n²</h2>
+  <div class="two">
+   <div class="panel">
+    <div class="slider"><label for="f1">Tone 1</label><input type="range" id="f1" min="1" max="31" value="5"><output id="f1o">5</output></div>
+    <div class="slider"><label for="a1">Level 1</label><input type="range" id="a1" min="0" max="100" value="100"><output id="a1o">1.0</output></div>
+    <div class="slider"><label for="f2">Tone 2</label><input type="range" id="f2" min="1" max="31" value="12"><output id="f2o">12</output></div>
+    <div class="slider"><label for="a2">Level 2</label><input type="range" id="a2" min="0" max="100" value="45"><output id="a2o">0.45</output></div>
+    <div class="slider"><label for="nz">Noise</label><input type="range" id="nz" min="0" max="100" value="10"><output id="nzo">0.10</output></div>
+    <figure style="margin-top:10px"><svg id="sig" role="img" aria-label="The 64 samples of the signal"></svg><figcaption>Signal: 64 samples in time</figcaption></figure>
+    <figure style="margin-top:12px"><svg id="spec" role="img" aria-label="Spectrum of the signal computed with an FFT"></svg><figcaption>Spectrum from the FFT: one bar per frequency, the two tones stand out</figcaption></figure>
+   </div>
+   <div>
+    <p>An FFT (fast Fourier transform) takes samples of a signal and finds how much of each frequency it contains, which is what a spectrum analyser shows. The demo runs a real FFT in your browser each time you move a slider.</p>
+    <p>Done directly, every output frequency needs every input sample: 64 samples means 64 × 64 = 4,096 multiplications. The FFT notices that the work can be split:</p>
+    <div class="steps">
+     <div><span>1</span><p>Split the samples into the even-numbered and the odd-numbered ones.</p></div>
+     <div><span>2</span><p>Find the spectrum of each half: two problems of half the size.</p></div>
+     <div><span>3</span><p>Combine them with one multiply per pair (a "butterfly", after the shape it makes below).</p></div>
+     <div><span>4</span><p>Apply the same split to each half, until the pieces are single samples.</p></div>
+    </div>
+    <p>That gives log₂ n rounds of n/2 butterflies. For 64 samples that is 6 rounds × 32 = <b>192</b> butterflies instead of 4,096 multiplications.</p>
+    <figure><svg id="bfly" viewBox="0 0 520 250" role="img" aria-label="Butterfly diagram of an 8-point FFT: three rounds, each joining pairs of values"></svg><figcaption>8 samples: 3 rounds of 4 butterflies. Each crossing pair is combined with one multiply.</figcaption></figure>
+   </div>
+  </div>
+  <div class="two" style="margin-top:26px">
+   <div>
+    <h3>The gap grows with size</h3>
+    <div class="lanes" id="fftScale"></div>
+    <p class="note">Operation counts: n² for the direct method, (n/2)·log₂ n butterflies for the FFT.</p>
+   </div>
+   <div>
+    <h3>Two extra tricks in the new code</h3>
+    <p><b>Any length.</b> The splitting works when the length is a power of two (64, 1024, …). For other lengths, such as 1000 or a prime like 10,007, the code rewrites the problem as a power-of-two one roughly twice as long (Bluestein's method). That costs about three times more, but stays fast: 10,007 points take 0.7 ms.</p>
+    <p><b>Real signals at half the cost.</b> Measured signals are real numbers, but the FFT works on complex ones. The code packs two real samples into each complex number, runs an FFT of half the length, and then separates the results.</p>
+    <p><b>Setup done once.</b> The sine and cosine values the butterflies need are computed once per length and reused (the FFT "plan").</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="sparse">
+ <div class="wrap">
+  <h2>4. Skip the zeros: circuit matrices are almost empty</h2>
+  <div class="two">
+   <div>
+    <p>In a circuit each node connects to only a few others, so each row of its equations has only a few non-zero numbers. A 10,000-node circuit has 100 million positions, of which about 50,000 are non-zero. The sparse solver stores and works on only those.</p>
+    <p>There is a catch. Eliminating an unknown connects all its neighbours to each other: new non-zeros appear (called <b>fill-in</b>). How much depends on the <b>order</b> of elimination. The new code first picks an order: always eliminate next the node with the fewest connections (the "minimum degree" rule). Try both orders on these two circuits:</p>
+    <div class="ctl">
+     <div class="seg" role="radiogroup" aria-label="Circuit">
+      <input type="radio" name="ckt" id="cGrid" value="grid" checked><label for="cGrid">Resistor grid</label>
+      <input type="radio" name="ckt" id="cRail" value="rail"><label for="cRail">Supply rail</label>
+     </div>
+     <div class="seg" role="radiogroup" aria-label="Order">
+      <input type="radio" name="ord" id="oNat" value="nat"><label for="oNat">Natural order</label>
+      <input type="radio" name="ord" id="oMd" value="md" checked><label for="oMd">Fewest connections first</label>
+     </div>
+    </div>
+    <div class="stats">
+     <div>Non-zeros in the circuit<b id="zA">–</b></div>
+     <div class="hot">New non-zeros (fill-in)<b id="zF">–</b></div>
+    </div>
+   </div>
+   <div class="panel">
+    <div class="two" style="gap:16px">
+     <figure><svg id="ckt" role="img" aria-label="Circuit with nodes numbered in elimination order"></svg><figcaption>The circuit; numbers show the elimination order</figcaption></figure>
+     <figure><svg id="spy" role="img" aria-label="Matrix pattern with fill-in marked"></svg><figcaption>Its matrix in that order: dots are non-zeros</figcaption></figure>
+    </div>
+    <div class="legend" style="margin-top:8px"><span><i style="background:var(--ink)"></i>from the circuit</span><span><i style="background:var(--claret)"></i>fill-in created by eliminating</span></div>
+   </div>
+  </div>
+
+  <div class="two" style="margin-top:28px">
+   <div>
+    <h3>Same circuit, new values: only redo the arithmetic</h3>
+    <p>In a simulation the circuit's connections never change; only values change (a transistor's conductance at each Newton iteration). So the order, the row swaps and the positions of every non-zero are worked out once. Later steps only recompute the numbers ("re-factor"). 10,000-node grid, ten steps:</p>
+    <div id="newton"></div>
+    <div class="legend" style="margin-top:6px"><span><i style="background:var(--soft)"></i>choose order (once)</span><span><i style="background:var(--claret)"></i>factor</span><span><i style="background:var(--teal)"></i>re-factor</span></div>
+   </div>
+   <div>
+    <h3>Against the dense solver, same circuit</h3>
+    <div class="cmp" id="dense"></div>
+    <p class="note" style="margin-top:10px">At 10,000 nodes the dense solver would need about a minute (estimated from the cube law); the sparse one takes about 0.1 s including choosing the order.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<footer class="band"><div class="wrap"><p>Measured on one core of a Ryzen 5000U laptop with g++ 14, default build unless marked native. Source: <code>bench/bench.cpp</code> in abouatef/mcalc, and a side-by-side run of the legacy code on the same machine.</p></div></footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const fmt = n => n >= 1e9 ? (n/1e9).toFixed(1)+' billion' : n >= 1e6 ? (n/1e6).toFixed(1)+' million' : Math.round(n).toLocaleString('en');
+const ms = v => (v < 0.1 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : Math.round(v)) + ' ms';
+
+// pairs of bars to scale (old vs new)
+function pairs(el, rows, a = 'Old code', b = 'New code') {
+  el.innerHTML = rows.map(([lab, o, n, extra]) => {
+    const mx = Math.max(o, n);
+    return `<div class="row"><div class="lab">${lab}</div>
+      <div class="bar old"><i style="width:${o / mx * 85}%"></i><b>${a}: ${ms(o)}</b></div>
+      <div class="bar new"><i style="width:${n / mx * 85}%"></i><b>${b}: ${ms(n)}${extra ? ' · ' + extra : ''}</b></div></div>`;
+  }).join('');
+}
+pairs($('hero'), [
+  ['Solve 50 equations', 83, 0.02, '3,900× faster'],
+  ['Determinant, 100×100', 20, 0.10, '200× faster'],
+  ['Inverse, 50×50', 9.2, 0.06, '150× faster'],
+  ['Multiply two 100×100 matrices', 2.6, 0.14, '19× faster'],
+]);
+pairs($('native'), [['Multiply two 1000×1000 matrices', 141, 57, '2.5× faster']], 'Default build', 'Native build');
+pairs($('dense'), [['900-node grid', 37.8, 2.29, '17× faster'], ['2,500-node grid', 811, 10, '81× faster']], 'Dense solver', 'Sparse solver');
+
+// 1. Cramer vs LU operation counts
+function eq() {
+  const n = +$('nEq').value; $('nEqOut').textContent = n;
+  const lu = n ** 3 / 3 + n * n, cr = (n + 1) * n ** 3 / 3;
+  $('crOps').textContent = fmt(cr); $('luOps').textContent = fmt(lu);
+  $('luRatio').textContent = Math.round(cr / lu) + '×';
+  $('luBar').style.width = Math.max(lu / cr * 100, 0.6) + '%';
+}
+$('nEq').addEventListener('input', eq); eq();
+
+// memory wait bars
+$('mem').innerHTML = [['Register', 1], ['Fast cache (L1)', 4], ['Larger cache (L2)', 14], ['Main memory', 100]]
+  .map(([l, c]) => `<div class="lane"><span>${l}</span><div class="bar new"><i style="width:${c * 0.85}%"></i><b>${c === 100 ? '~100+' : c} cycles</b></div></div>`).join('');
+
+// 2. tiled multiply demo (8x8)
+const N = 8, mk = id => { const el = $(id); el.innerHTML = '<div></div>'.repeat(64); return [...el.children]; };
+const A = mk('mA'), B = mk('mB'), C = mk('mC');
+let mode = 'new', t = 0, ops = 0, loads = 0, timer = null;
+const total = () => mode === 'new' ? 16 : 512;
+function paint() {
+  [...A, ...B].forEach(c => c.className = '');
+  C.forEach((c, i) => c.className = c.dataset.d ? 'done' : '');
+  if (t >= total()) { return; }
+  if (mode === 'new') {
+    const tile = Math.floor(t / 8), k = t % 8, r0 = tile * 4;
+    for (let r = r0; r < r0 + 4; r++) A[r * N + k].className = 'a';
+    for (let j = 0; j < N; j++) B[k * N + j].className = 'a';
+    for (let r = r0; r < r0 + 4; r++) for (let j = 0; j < N; j++) C[r * N + j].className = 'c';
+  } else {
+    const i = Math.floor(t / 64), j = Math.floor(t / 8) % 8, k = t % 8;
+    A[i * N + k].className = 'a'; B[k * N + j].className = 'a'; C[i * N + j].className = 'c';
+  }
+}
+function stats() {
+  $('sOps').textContent = ops; $('sLoads').textContent = loads;
+  $('sRatio').textContent = ops ? (loads / ops).toFixed(2) : '–';
+}
+function advance() {
+  if (t >= total()) { stop(); return; }
+  if (mode === 'new') {
+    const tile = Math.floor(t / 8), k = t % 8; ops += 32; loads += 12;
+    if (k === 7) for (let r = tile * 4; r < tile * 4 + 4; r++) for (let j = 0; j < N; j++) C[r * N + j].dataset.d = 1;
+  } else {
+    ops += 1; loads += 2; if (t % 8 === 7) C[Math.floor(t / 64) * N + Math.floor(t / 8) % 8].dataset.d = 1;
+  }
+  t++; paint(); stats();
+}
+function tick() { const reps = mode === 'old' ? 4 : 1; for (let r = 0; r < reps; r++) advance(); }
+function start() { if (timer) return; if (t >= total()) reset(); timer = setInterval(tick, mode === 'old' ? 60 : 320); $('play').textContent = 'Pause'; $('play').classList.add('on'); }
+function stop() { clearInterval(timer); timer = null; $('play').textContent = 'Play'; $('play').classList.remove('on'); }
+function reset() { t = ops = loads = 0; C.forEach(c => delete c.dataset.d); paint(); stats(); }
+$('play').addEventListener('click', () => timer ? stop() : start());
+$('step').addEventListener('click', () => { stop(); advance(); });
+$('reset').addEventListener('click', () => { stop(); reset(); });
+document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => { mode = r.value; stop(); reset(); start(); }));
+reset();
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) stop(); else start();
+
+// 3. FFT demo
+function fft(re, im) { // in place, radix-2
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len;
+    for (let s = 0; s < n; s += len) for (let k = 0; k < len / 2; k++) {
+      const wr = Math.cos(a * k), wi = Math.sin(a * k), p = s + k, q = p + len / 2;
+      const tr = re[q] * wr - im[q] * wi, ti = re[q] * wi + im[q] * wr;
+      re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+    }
+  }
+}
+let noise = [];
+{ let s = 7; for (let i = 0; i < 64; i++) { s = (s * 16807) % 2147483647; noise.push(s / 2147483647 * 2 - 1); } }
+function signal() {
+  const f1 = +$('f1').value, f2 = +$('f2').value, a1 = $('a1').value / 100, a2 = $('a2').value / 100, nz = $('nz').value / 100;
+  $('f1o').textContent = f1; $('f2o').textContent = f2; $('a1o').textContent = a1.toFixed(2); $('a2o').textContent = a2.toFixed(2); $('nzo').textContent = nz.toFixed(2);
+  return Array.from({ length: 64 }, (_, t) => a1 * Math.sin(2 * Math.PI * f1 * t / 64) + a2 * Math.sin(2 * Math.PI * f2 * t / 64) + nz * noise[t]);
+}
+function drawFFT() {
+  const x = signal(), sig = $('sig'), spec = $('spec');
+  const W = Math.max(sig.clientWidth, 280), H = 110;
+  sig.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const pts = x.map((v, t) => `${(t / 63 * (W - 8) + 4).toFixed(1)},${(H / 2 - v * H / 4.6).toFixed(1)}`).join(' ');
+  sig.innerHTML = `<line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="currentColor" opacity=".25"/>
+    <polyline points="${pts}" fill="none" stroke="var(--teal)" stroke-width="2"/>` +
+    x.map((v, t) => `<circle cx="${(t / 63 * (W - 8) + 4).toFixed(1)}" cy="${(H / 2 - v * H / 4.6).toFixed(1)}" r="2" fill="var(--teal)"/>`).join('');
+  const re = x.slice(), im = new Array(64).fill(0); fft(re, im);
+  const mag = Array.from({ length: 33 }, (_, k) => Math.hypot(re[k], im[k]) / 32);
+  const W2 = Math.max(spec.clientWidth, 280), H2 = 140, bw = (W2 - 10) / 33;
+  spec.setAttribute('viewBox', `0 0 ${W2} ${H2}`);
+  spec.innerHTML = mag.map((m, k) => {
+    const h = Math.min(m, 1.2) / 1.2 * (H2 - 30);
+    return `<rect x="${(5 + k * bw + 1).toFixed(1)}" y="${(H2 - 18 - h).toFixed(1)}" width="${Math.max(bw - 2, 1).toFixed(1)}" height="${h.toFixed(1)}" fill="${m > 0.2 ? 'var(--claret)' : 'var(--soft)'}"/>`;
+  }).join('') + [0, 8, 16, 24, 32].map(k => `<text x="${(5 + k * bw + bw / 2).toFixed(1)}" y="${H2 - 3}" text-anchor="middle">${k}</text>`).join('');
+}
+['f1', 'f2', 'a1', 'a2', 'nz'].forEach(id => $(id).addEventListener('input', drawFFT));
+const roF = new ResizeObserver(drawFFT); roF.observe($('sig'));
+
+// butterfly diagram (8 points, 3 rounds)
+{
+  const xs = [60, 190, 320, 450], y = i => 22 + i * 30;
+  const order = [0, 4, 2, 6, 1, 5, 3, 7];
+  let s = '';
+  for (let st = 0; st < 3; st++) {
+    const half = 1 << st;
+    for (let i = 0; i < 8; i++) {
+      const partner = (i % (2 * half)) < half ? i + half : i - half;
+      s += `<line x1="${xs[st]}" y1="${y(i)}" x2="${xs[st + 1]}" y2="${y(i)}" stroke="currentColor" opacity=".35"/>`;
+      s += `<line x1="${xs[st]}" y1="${y(partner)}" x2="${xs[st + 1]}" y2="${y(i)}" stroke="var(--teal)" stroke-width="1.6"/>`;
+    }
+    s += `<text x="${(xs[st] + xs[st + 1]) / 2}" y="${y(8) - 2}" text-anchor="middle">round ${st + 1}</text>`;
+  }
+  for (let i = 0; i < 8; i++) {
+    s += `<circle cx="${xs[0]}" cy="${y(i)}" r="4" fill="currentColor"/><text x="${xs[0] - 12}" y="${y(i) + 4}" text-anchor="end">x${order[i]}</text>`;
+    for (let k = 1; k < 4; k++) s += `<circle cx="${xs[k]}" cy="${y(i)}" r="3.5" fill="var(--teal)"/>`;
+    s += `<text x="${xs[3] + 12}" y="${y(i) + 4}">X${i}</text>`;
+  }
+  $('bfly').innerHTML = s;
+}
+
+// FFT scaling bars (log-free: show as ratio text, bar = FFT share)
+$('fftScale').innerHTML = [64, 1024, 65536, 1048576].map(n => {
+  const d = n * n, f = n / 2 * Math.log2(n);
+  return `<div class="lane"><span>${n.toLocaleString('en')} samples</span><div><b>${Math.round(d / f).toLocaleString('en')}× less work</b><div class="note">${fmt(d)} vs ${fmt(f)}</div></div></div>`;
+}).join('');
+
+// 4. sparse: fill-in demo
+function circuit(kind) {
+  const edges = [], pos = [];
+  if (kind === 'grid') {
+    const g = 5;
+    for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+      pos.push([j, i]); const v = i * g + j;
+      if (j + 1 < g) edges.push([v, v + 1]); if (i + 1 < g) edges.push([v, v + g]);
+    }
+    return { n: g * g, edges, pos, W: 4, H: 4 };
+  }
+  const k = 14; pos.push([0, 0]);
+  for (let i = 0; i < k; i++) { const a = 2 * Math.PI * i / k; pos.push([Math.cos(a) * 2, Math.sin(a) * 2]); edges.push([0, i + 1]); edges.push([i + 1, (i + 1) % k + 1]); }
+  return { n: k + 1, edges, pos, W: 4, H: 4, rail: true };
+}
+function eliminate(c, smart) {
+  const adj = Array.from({ length: c.n }, () => new Set());
+  c.edges.forEach(([a, b]) => { adj[a].add(b); adj[b].add(a); });
+  const alive = new Set([...Array(c.n).keys()]), order = [], fill = [];
+  while (alive.size) {
+    let v = [...alive][0];
+    if (smart) for (const u of alive) if (adj[u].size < adj[v].size) v = u;
+    alive.delete(v); order.push(v);
+    const nb = [...adj[v]];
+    for (let i = 0; i < nb.length; i++) for (let j = i + 1; j < nb.length; j++) {
+      const a = nb[i], b = nb[j];
+      if (!adj[a].has(b)) { adj[a].add(b); adj[b].add(a); fill.push([a, b]); }
+    }
+    nb.forEach(u => adj[u].delete(v));
+  }
+  return { order, fill };
+}
+function drawSparse() {
+  const kind = document.querySelector('input[name=ckt]:checked').value;
+  const smart = document.querySelector('input[name=ord]:checked').value === 'md';
+  const c = circuit(kind), { order, fill } = eliminate(c, smart);
+  const step = []; order.forEach((v, k) => step[v] = k);
+  // circuit drawing
+  const S = 260, pad = 24, sc = (S - 2 * pad) / c.W;
+  const P = ([x, y]) => kind === 'grid' ? [pad + x * sc, pad + y * sc] : [S / 2 + x * sc * 0.95, S / 2 + y * sc * 0.95];
+  let s = c.edges.map(([a, b]) => { const [x1, y1] = P(c.pos[a]), [x2, y2] = P(c.pos[b]); return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-width="2" opacity=".55"/>`; }).join('');
+  s += c.pos.map((p, v) => { const [x, y] = P(p), r = c.rail && v === 0 ? 17 : 11; return `<circle cx="${x}" cy="${y}" r="${r}" fill="var(--bg)" stroke="${step[v] < 3 ? 'var(--claret)' : 'currentColor'}" stroke-width="2"/><text x="${x}" y="${y + 4}" text-anchor="middle">${c.rail && v === 0 ? 'rail ' : ''}${step[v] + 1}</text>`; }).join('');
+  $('ckt').setAttribute('viewBox', `0 0 ${S} ${S}`); $('ckt').innerHTML = s;
+  // spy plot in elimination order
+  const n = c.n, cs = (S - 4) / n, dot = (i, j, col) => `<rect x="${(2 + j * cs + cs * 0.12).toFixed(1)}" y="${(2 + i * cs + cs * 0.12).toFixed(1)}" width="${(cs * 0.76).toFixed(1)}" height="${(cs * 0.76).toFixed(1)}" rx="1" fill="${col}"/>`;
+  let q = `<rect x="1" y="1" width="${S - 2}" height="${S - 2}" fill="none" stroke="currentColor" opacity=".3"/>`;
+  for (let v = 0; v < n; v++) q += dot(step[v], step[v], 'currentColor');
+  c.edges.forEach(([a, b]) => { q += dot(step[a], step[b], 'currentColor') + dot(step[b], step[a], 'currentColor'); });
+  fill.forEach(([a, b]) => { q += dot(step[a], step[b], 'var(--claret)') + dot(step[b], step[a], 'var(--claret)'); });
+  $('spy').setAttribute('viewBox', `0 0 ${S} ${S}`); $('spy').innerHTML = q;
+  $('zA').textContent = n + 2 * c.edges.length; $('zF').textContent = 2 * fill.length;
+}
+document.querySelectorAll('input[name=ckt],input[name=ord]').forEach(r => r.addEventListener('change', drawSparse));
+drawSparse();
+
+// Newton loop timeline (10k-node grid, measured)
+{
+  const steps = [[58, 25.5], ...Array(9).fill([0, 11.7])], mx = 58 + 25.5 + 0.75;
+  $('newton').innerHTML = steps.map(([o, f], i) => `<div class="lane" style="grid-template-columns:4.5em minmax(0,1fr);margin:4px 0"><span>Step ${i + 1}</span>
+    <div class="bar"><i style="width:${o / mx * 80}%;background:var(--soft)"></i><i style="width:${f / mx * 80}%;background:${i ? 'var(--teal)' : 'var(--claret)'};margin-left:-8px"></i><b>${ms(o + f + 0.75)}</b></div></div>`).join('');
+}
+}
+</script>
+</body>
+</html>

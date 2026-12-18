@@ -3,6 +3,7 @@
 #include <mcalc/fft.hpp>
 #include <mcalc/lu.hpp>
 #include <mcalc/qr.hpp>
+#include <mcalc/sparse.hpp>
 
 #include <chrono>
 #include <cstdio>
@@ -67,6 +68,59 @@ static void bench_fft(std::size_t n) {
                 (n & (n - 1)) ? "(Bluestein)" : "(radix-2)  ", t * 1e3, flops / t * 1e-9);
 }
 
+// Resistor grid circuit (g x g nodes, 1 V source at a corner): the kind of matrix a
+// circuit simulator builds. Returns the matrix; rhs gets the right-hand side.
+static mc::SparseMatrix<double> grid_circuit(std::size_t g, std::vector<double>& rhs) {
+    const std::size_t n = g * g + 1;
+    mc::SparseBuilder<double> b(n, n);
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> d(0.5, 1.5);
+    auto res = [&](std::size_t a, std::size_t c) {
+        const double y = d(rng);
+        b.add(a, a, y), b.add(c, c, y), b.add(a, c, -y), b.add(c, a, -y);
+    };
+    for (std::size_t i = 0; i < g; ++i)
+        for (std::size_t j = 0; j < g; ++j) {
+            if (j + 1 < g) res(i * g + j, i * g + j + 1);
+            if (i + 1 < g) res(i * g + j, (i + 1) * g + j);
+        }
+    b.add(g * g - 1, g * g - 1, 1.0);
+    b.add(0, n - 1, 1.0), b.add(n - 1, 0, 1.0);
+    rhs.assign(n, 0.0);
+    rhs[n - 1] = 1;
+    return b.build();
+}
+
+static void bench_sparse(std::size_t g) {
+    std::vector<double> rhs;
+    auto A = grid_circuit(g, rhs);
+    const std::size_t n = A.rows();
+    auto t0 = Clock::now();
+    auto order = mc::minimum_degree_order(A);
+    const double t_order = std::chrono::duration<double>(Clock::now() - t0).count();
+    mc::SparseLU<double> lu;
+    double t_factor = best_of(3, [&] { lu.factor(A); }); // order is cached after the first call
+    double t_refactor = best_of(3, [&] { lu.refactor(A); });
+    std::vector<double> x = rhs;
+    double t_solve = best_of(5, [&] { x = rhs; lu.solve_inplace(x); });
+    sink = x[0] + double(order[0]);
+    std::printf("  grid %4zux%-4zu n=%7zu  nnz=%8zu  fill x%.1f  order %8.1f ms  factor %7.2f ms  refactor %7.2f ms  solve %6.2f ms\n",
+                g, g, n, A.nnz(), double(lu.nnz_L() + lu.nnz_U()) / double(A.nnz()), t_order * 1e3, t_factor * 1e3,
+                t_refactor * 1e3, t_solve * 1e3);
+}
+
+static void bench_dense_vs_sparse(std::size_t g) {
+    std::vector<double> rhs;
+    auto A = grid_circuit(g, rhs);
+    auto D = A.to_dense();
+    mc::LU<double> dense;
+    double td = best_of(1, [&] { dense.factor(D); });
+    mc::SparseLU<double> sparse;
+    double ts = best_of(1, [&] { sparse.factor(A); }); // includes choosing the order
+    std::printf("  grid %zux%zu (n=%zu): dense LU %.1f ms, sparse LU %.2f ms (incl. ordering): %.0fx faster\n", g, g,
+                A.rows(), td * 1e3, ts * 1e3, td / ts);
+}
+
 int main() {
     std::printf("Dense matrix multiply\n");
     for (std::size_t n : {64, 256, 512, 1024}) bench_gemm<double>(n, "real");
@@ -82,4 +136,8 @@ int main() {
     }
     std::printf("FFT (complex, plan reused)\n");
     for (std::size_t n : {1024, 65536, 1 << 20, 1000, 10007, 100000}) bench_fft(n);
+    std::printf("Sparse LU on resistor-grid circuits (fill = entries in L+U / entries in A)\n");
+    for (std::size_t g : {30, 100, 200, 316}) bench_sparse(g);
+    std::printf("Dense vs sparse on the same circuit\n");
+    for (std::size_t g : {30, 50}) bench_dense_vs_sparse(g);
 }
